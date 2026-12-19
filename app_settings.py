@@ -53,7 +53,7 @@ DEFAULT_NEXT_STEPS = (
 
 WATCHER_KEYS = ("visual_threshold", "instant_threshold", "required_strikes", "scan_interval_sec",
                 "ocr_every_n_ticks", "smart_browser_tabs", "allow_force_kill", "all_monitors",
-                "show_toasts", "save_evidence")
+                "show_toasts", "save_evidence", "skip_youtube")
 
 
 @dataclass
@@ -69,6 +69,7 @@ class Settings:
     show_toasts: bool = True
     save_evidence: bool = False
     extra_protected_exes: List[str] = field(default_factory=list)
+    skip_youtube: bool = True          # don't scan YouTube tabs (too many wrong closes)
 
     # Commitment features
     unlock_wait_hours: int = 2         # wait before pausing, quitting, removing or loosening

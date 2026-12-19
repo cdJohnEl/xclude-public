@@ -23,6 +23,7 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 warnings.filterwarnings("ignore", category=UserWarning)
 
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -152,6 +153,16 @@ def build_grid(
     return regions
 
 
+_YOUTUBE_TITLE = re.compile(r"(^|\s-\s)youtube(\s-\s[^-]+)?$")
+
+
+def is_youtube_title(title: str) -> bool:
+    """Browser tab titles for YouTube: "YouTube", "<video> - YouTube", and either one
+    followed by the browser's name ("... - YouTube - Google Chrome")."""
+    title = " ".join(title.strip().lower().split())
+    return bool(_YOUTUBE_TITLE.search(title))
+
+
 def view_boxes(box, width: int, height: int) -> List[Tuple[int, int, int, int]]:
     """Two reframings of a crop box: 1.5x bigger and 0.7x smaller, same centre,
     kept inside the screen."""
@@ -276,6 +287,7 @@ class LocalScreenWatcher:
         save_evidence: bool = False,
         evidence_dir: str = "flagged_captures",
         show_toasts: bool = True,
+        skip_youtube: bool = True,
         on_alert=None,
     ):
         if not IS_WINDOWS:
@@ -306,6 +318,7 @@ class LocalScreenWatcher:
         self.save_evidence = save_evidence
         self.evidence_dir = evidence_dir
         self.show_toasts = show_toasts
+        self.skip_youtube = skip_youtube
         self.on_alert = on_alert  # optional callback(reason, result), used by the tray app
 
         self._stop_event = threading.Event()
@@ -340,7 +353,8 @@ class LocalScreenWatcher:
         """Changes settings while running, without reloading the models."""
         for key in ("visual_threshold", "instant_threshold", "required_strikes",
                     "scan_interval_sec", "smart_browser_tabs", "allow_force_kill",
-                    "all_monitors", "show_toasts", "save_evidence", "evidence_dir"):
+                    "all_monitors", "show_toasts", "save_evidence", "evidence_dir",
+                    "skip_youtube"):
             if key in settings:
                 setattr(self, key, settings[key])
         if "ocr_every_n_ticks" in settings:
@@ -368,6 +382,8 @@ class LocalScreenWatcher:
         if until and until > time.time() and exe_l not in BROWSER_EXES:
             return True
         title = window_title(hwnd).strip().lower()
+        if self.skip_youtube and exe_l in BROWSER_EXES and is_youtube_title(title):
+            return True
         # Browsers append " - Google Chrome" etc., so compare the part before that.
         return any(title == t or title.startswith(t + " - ") for t in self.protected_titles)
 

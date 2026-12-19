@@ -60,3 +60,26 @@ def test_second_look_rules():
     assert confirm_views(0.90, [0.95, 0.80, 0.91], 0.85)      # real content holds up
     assert not confirm_views(0.90, [0.30, 0.20, 0.88], 0.85)  # only the original crop fires
     assert not confirm_views(0.60, [0.95, 0.95, 0.95], 0.85)  # gone in the fresh capture
+
+
+def test_youtube_titles():
+    from screen_watcher import is_youtube_title
+
+    for t in ["YouTube", "YouTube - Google Chrome", "Lofi beats to study to - YouTube",
+              "(3) Cooking with Tolu - YouTube - Microsoft​ Edge", "Some video - YouTube - Brave"]:
+        assert is_youtube_title(t), t
+    for t in ["How YouTube makes money - Wikipedia - Google Chrome", "youtube-dl - GitHub",
+              "Pornhub - Google Chrome", "", "My YouTube channel ideas.docx - Word"]:
+        assert not is_youtube_title(t), t
+
+
+def test_scanning_youtube_again_is_instant_and_skipping_it_waits():
+    from dataclasses import asdict
+
+    from app_settings import Settings
+    from commitment import split_changes
+
+    on = asdict(Settings(skip_youtube=True))
+    assert split_changes(on, dict(on, skip_youtube=False)) == ({"skip_youtube": False}, {})
+    off = asdict(Settings(skip_youtube=False))
+    assert split_changes(off, dict(off, skip_youtube=True)) == ({}, {"skip_youtube": True})

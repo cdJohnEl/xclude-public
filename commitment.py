@@ -39,6 +39,7 @@ _STRICTER = {
     "allow_force_kill": True,
     "all_monitors": True,
     "smart_browser_tabs": False,   # closing the whole browser window is stricter
+    "skip_youtube": False,         # scanning YouTube again is stricter
 }
 # Lists where removing items is stricter and adding is looser.
 _LIST_FIELDS = ("extra_protected_exes", "schedules")
@@ -56,6 +57,7 @@ FIELD_LABELS = {
     "allow_force_kill": "force-closing",
     "all_monitors": "watching every monitor",
     "smart_browser_tabs": "closing just the tab",
+    "skip_youtube": "skipping YouTube",
     "extra_protected_exes": "programs never scanned",
     "schedules": "planned pauses",
     "start_with_windows": "starting with Windows",

@@ -119,6 +119,7 @@ class SettingsWindow:
         self._check(f, "allow_force_kill", "Force-close apps that ignore the close request (very sure matches only)")
         self._check(f, "all_monitors", "Watch every monitor (off = main monitor only)")
         self._check(f, "show_toasts", "Show a notification when something is blocked")
+        self._check(f, "skip_youtube", "Don't scan YouTube tabs")
 
         self._heading(f, "Never scan these programs while they are in front")
         self._note(f, "Program file names, comma separated, e.g. photoshop.exe, obs64.exe")
