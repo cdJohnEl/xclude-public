@@ -36,6 +36,8 @@ DEFAULT_BANNED_PATTERNS: List[str] = [
     r"\bescorts\b",
 ]
 
+_NSFW_MODEL = None  # one OpenNSFW2 model per process, built on first use
+
 VERDICT_BLOCK = ("BLOCKED (18+ Detected)", "Reject")
 VERDICT_REVIEW = ("FLAGGED FOR REVIEW", "Manual Review")
 VERDICT_PASS = ("SAFE (Approved)", "Pass")
@@ -88,9 +90,31 @@ class ContentModerationEngine:
 
     # ---------- single checks ----------
 
+    @property
+    def nsfw_model(self):
+        global _NSFW_MODEL
+        if _NSFW_MODEL is None:
+            _NSFW_MODEL = n2.make_open_nsfw_model()
+        return _NSFW_MODEL
+
+    def score_images(self, pil_images: List[Image.Image]) -> List[float]:
+        """NSFW probability (0.0 to 1.0) for several images in one batch.
+
+        Calls the model with predict_on_batch, which returns plain numbers on every
+        Keras backend. (opennsfw2's own predict_images breaks on the PyTorch backend:
+        "Can't call numpy() on Tensor that requires grad".)
+        """
+        if not pil_images:
+            return []
+        batch = np.array([
+            n2.preprocess_image(img.convert("RGB"), n2.Preprocessing.YAHOO) for img in pil_images
+        ])
+        out = np.asarray(self.nsfw_model.predict_on_batch(batch))
+        return [float(p) for p in out[:, 1]]
+
     def analyze_visual_nsfw(self, pil_image: Image.Image) -> float:
         """Calculates visual NSFW probability between 0.0 and 1.0."""
-        return float(n2.predict_image(pil_image.convert("RGB")))
+        return self.score_images([pil_image])[0]
 
     def _resize_for_ocr(self, pil_image: Image.Image, max_width: Optional[int]) -> np.ndarray:
         """Downscales very wide frames before OCR. 1280 px keeps normal UI text readable."""

@@ -197,7 +197,7 @@ class TrayApp:
                 self.watcher.update_settings(extra_protected_exes=extra)
             # Load the image model now, so "watching" really means watching.
             from PIL import Image
-            self.watcher._n2.predict_images([Image.new("RGB", (224, 224))], batch_size=1)
+            self.watcher.engine.score_images([Image.new("RGB", (224, 224))])
             self._set_state("on")
             if not self.background:
                 self.notify("NSFW Ban is on. Right-click the shield in the tray for options.")
@@ -281,6 +281,10 @@ def self_test() -> int:
 
         engine = ContentModerationEngine(ocr_max_width=1920)
         score = engine.analyze_visual_nsfw(Image.new("RGB", (224, 224), (90, 140, 200)))
+        batch = engine.score_images([Image.new("RGB", (300, 200), c) for c in ("red", "green", "blue")])
+        log.info("SELF-TEST batch scores: %s", [round(x, 3) for x in batch])
+        if len(batch) != 3:
+            raise RuntimeError("batch scoring returned the wrong number of scores")
         img = Image.new("RGB", (900, 200), "white")
         ImageDraw.Draw(img).text((20, 60), "free porn videos", fill="black",
                                  font=ImageFont.load_default(size=64))

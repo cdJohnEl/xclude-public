@@ -444,7 +444,7 @@ class LocalScreenWatcher:
         regions: List[Region] = []
         for img, mon, label in shots:
             regions.extend(build_grid(img, mon, label))
-        scores = self._n2.predict_images([r.image for r in regions], batch_size=len(regions))
+        scores = self.engine.score_images([r.image for r in regions])
         best = max(range(len(scores)), key=lambda i: float(scores[i]))
         return float(scores[best]), regions[best], shots
 
