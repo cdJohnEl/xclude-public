@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The soft X. Adaptive icons are 108 dp with a 66 dp safe zone, so the 64-unit
+     logo grid is drawn in the middle (offset 22). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M43,43 L65,65" android:strokeColor="#F5A524"
+        android:strokeWidth="8" android:strokeLineCap="round" />
+    <path android:pathData="M65,43 L43,65" android:strokeColor="#F5A524" android:strokeAlpha="0.45"
+        android:strokeWidth="8" android:strokeLineCap="round" />
+</vector>

@@ -1,0 +1,140 @@
+name: Build Android app
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["android-v*"]
+    paths: ["android/**", ".github/workflows/build-android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/build-android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then v="${GITHUB_REF_NAME#android-v}"; else v="1.0.${{ github.run_number }}"; fi
+          echo "name=$v" >> "$GITHUB_OUTPUT"
+          echo "code=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_OUTPUT"
+
+      # A fixed key lets each new version install over the last one. Without the
+      # secret the build is signed with a throwaway debug key (fine for testing).
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.XCLUDE_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/xclude.jks"
+            echo "XCLUDE_KEYSTORE_FILE=$RUNNER_TEMP/xclude.jks" >> "$GITHUB_ENV"
+            echo "Signing with the Xclude release key"
+          else
+            echo "::warning::XCLUDE_KEYSTORE_B64 is not set, so this APK is signed with a debug key"
+          fi
+
+      - name: Unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --console=plain
+
+      - name: Build APK
+        working-directory: android
+        env:
+          XCLUDE_KEYSTORE_PASSWORD: ${{ secrets.XCLUDE_KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease --console=plain -PversionName=${{ steps.version.outputs.name }} -PversionCode=${{ steps.version.outputs.code }}
+
+      - name: Check the APK
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          aapt=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
+          "$aapt" dump badging "$apk" | grep -E "^package|sdkVersion|application-label:"
+          echo "Permissions:"; "$aapt" dump permissions "$apk"
+          # The privacy promise: Xclude must never be able to reach the internet.
+          if "$aapt" dump permissions "$apk" | grep -q "android.permission.INTERNET"; then
+            echo "::error::The APK asks for the INTERNET permission"; exit 1
+          fi
+          unzip -l "$apk" | grep -q "assets/open_nsfw.tflite" || { echo "::error::model missing"; exit 1; }
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk" | head -5
+          mkdir -p out
+          cp "$apk" "out/Xclude-${{ steps.version.outputs.name }}.apk"
+          (cd out && sha256sum *.apk | tee SHA256)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xclude-${{ steps.version.outputs.name }}-android
+          path: out/*
+          retention-days: 30
+
+      - name: Save the build as a pre-release (this repo is private)
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-build-${{ steps.version.outputs.name }}
+          name: Android build ${{ steps.version.outputs.name }}
+          prerelease: true
+          files: out/*.apk
+
+  # Runs the app on an Android 14 emulator: the model loads and scores, and the
+  # accessibility service backs out of a screen with an explicit word.
+  device-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Free disk space for the emulator
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost && df -h /
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Build test APKs
+        working-directory: android
+        run: gradle assembleDebug assembleDebugAndroidTest --console=plain
+      - name: Run on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          disk-size: 4096M
+          cores: 4
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb logcat -c
+            cd android && gradle connectedDebugAndroidTest --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true && echo ok > ../tests-passed || adb logcat -d | grep -E "Xclude|AndroidRuntime" | tail -80
+            adb logcat -d | grep -E "XcludeTest" | tail -20
+            mkdir -p screens && adb pull /sdcard/Android/data/app.xclude/files/screens screens || true
+            test -f tests-passed
+      - name: Save screenshots of the screens (pre-release, this repo is private)
+        if: always() && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-screens-${{ github.run_number }}
+          name: Android screenshots ${{ github.run_number }}
+          prerelease: true
+          files: screens/**/*.png

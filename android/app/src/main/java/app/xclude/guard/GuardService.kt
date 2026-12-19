@@ -1,0 +1,366 @@
+package app.xclude.guard
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.app.KeyguardManager
+import android.provider.Settings as AndroidSettings
+import android.util.Log
+import android.view.Display
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
+import androidx.annotation.RequiresApi
+import app.xclude.R
+import app.xclude.core.Keywords
+import app.xclude.core.Kind
+import app.xclude.core.Store
+import app.xclude.ui.AfterCloseActivity
+import app.xclude.ui.Notify
+import java.util.concurrent.Executor
+import kotlin.math.abs
+
+/**
+ * The guard. Android tells it when the screen changes; it reads the words on screen,
+ * looks at a screenshot about once a second, and backs out of anything explicit.
+ *
+ * Words: the text Android exposes for every app (page text, titles, the address bar).
+ * Images: AccessibilityService.takeScreenshot (Android 11 and later), scored on the phone.
+ * Acting: the Back action first; if the same app shows it again within a few seconds, Home.
+ */
+class GuardService : AccessibilityService() {
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var worker: HandlerThread
+    private lateinit var workerHandler: Handler
+    private lateinit var workerExecutor: Executor
+    private var model: NsfwModel? = null
+    private var modelFailed = false
+
+    private var textCheckPending = false
+    private var strikes = 0
+    private var lastActionAt = 0L
+    private var lastActionPkg = ""
+    private var lastCardAt = 0L
+    private var lastTamperAt = 0L
+    private var lastThumb: IntArray? = null
+    private var lastScore = 0f
+    @Volatile private var running = false
+
+    private val c get() = Store.controller
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        Store.init(this)
+        instance = this
+        running = true
+        worker = HandlerThread("xclude-scan", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+        workerHandler = Handler(worker.looper)
+        workerExecutor = Executor { workerHandler.post(it) }
+        main.post(tick)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) workerHandler.postDelayed(imageScan, 1500)
+        Store.notifyChanged()
+    }
+
+    override fun onDestroy() {
+        running = false
+        instance = null
+        main.removeCallbacksAndMessages(null)
+        if (::worker.isInitialized) {
+            workerHandler.post { model?.close(); model = null }
+            worker.quitSafely()
+        }
+        Store.notifyChanged()
+        super.onDestroy()
+    }
+
+    override fun onInterrupt() {}
+
+    // ------------------------------------------------------------------ events
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || !running) return
+        // Throttle, not debounce: a page that keeps changing is still checked every ~0.4 s.
+        if (!textCheckPending) {
+            textCheckPending = true
+            main.postDelayed({ textCheckPending = false; checkWords() }, TEXT_CHECK_DELAY_MS)
+        }
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            try {
+                val t = c.tick()
+                for (kind in t.newlyReady) Notify.requestReady(this@GuardService, kind)
+            } catch (e: Exception) {
+                Log.w(TAG, "tick failed", e)
+            }
+            main.postDelayed(this, 20_000)
+        }
+    }
+
+    // ------------------------------------------------------------------ words
+
+    private fun checkWords() {
+        val root = try { rootInActiveWindow } catch (e: Exception) { null } ?: return
+        val pkg = root.packageName?.toString() ?: return
+        if (pkg == packageName) return
+        val s = c.settings
+        val needTamper = s.guardSettings && isSettingsLike(pkg) && !c.offWindowOpen()
+        val needWords = s.checkText && c.pausedReason() == null && !isProtected(pkg)
+        if (!needTamper && !needWords) return
+
+        val text = collectText(root)
+        if (needTamper && isTamperScreen(pkg, text)) {
+            stepAwayFromSettings()
+            return
+        }
+        if (needWords && Keywords.find(text).isNotEmpty()) {
+            act(pkg, byText = true)
+            // Back may only have closed the keyboard or a menu: look again, then go Home.
+            main.postDelayed({
+                val again = try { rootInActiveWindow } catch (e: Exception) { null }
+                if (again?.packageName?.toString() == pkg && Keywords.find(collectText(again)).isNotEmpty()) {
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
+            }, 700)
+        }
+    }
+
+    private fun collectText(root: AccessibilityNodeInfo): String {
+        val sb = StringBuilder()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var seen = 0
+        while (stack.isNotEmpty() && seen < MAX_NODES && sb.length < MAX_CHARS) {
+            val n = stack.removeLast()
+            seen++
+            if (!n.isPassword) {
+                n.text?.let { sb.append(it).append(' ') }
+                n.contentDescription?.let { sb.append(it).append(' ') }
+            }
+            for (i in n.childCount - 1 downTo 0) {
+                val child = try { n.getChild(i) } catch (e: Exception) { null }
+                if (child != null) stack.add(child)
+            }
+        }
+        return sb.toString()
+    }
+
+    // ------------------------------------------------------------------ guarding Xclude itself
+
+    private fun isSettingsLike(pkg: String) =
+        "settings" in pkg || "packageinstaller" in pkg || "securitycenter" in pkg ||
+            pkg == "com.android.permissioncontroller"
+
+    /** Xclude's App info, uninstall dialog, or accessibility switch, while the wait isn't over. */
+    private fun isTamperScreen(pkg: String, text: String): Boolean {
+        val t = text.lowercase()
+        val name = getString(R.string.app_name).lowercase()
+        if (name !in t) return false
+        if ("packageinstaller" in pkg) return true
+        if (TAMPER_MARKER in t) return true // our own accessibility description, shown on its switch page
+        return TAMPER_WORDS.any { it.replace("{app}", name) in t }
+    }
+
+    private fun stepAwayFromSettings() {
+        val now = SystemClock.elapsedRealtime()
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        if (now - lastTamperAt < 4000) performGlobalAction(GLOBAL_ACTION_HOME)
+        if (now - lastTamperAt > 15_000) {
+            Toast.makeText(this, getString(R.string.tamper_toast, c.waitHours), Toast.LENGTH_LONG).show()
+        }
+        lastTamperAt = now
+    }
+
+    // ------------------------------------------------------------------ images
+
+    private val imageScan = object : Runnable {
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun run() {
+            if (!running) return
+            val interval = c.settings.scanIntervalMs.toLong()
+            if (!shouldScanImages()) {
+                strikes = 0
+                workerHandler.postDelayed(this, maxOf(interval, 1500))
+                return
+            }
+            val started = SystemClock.elapsedRealtime()
+            val next = { workerHandler.postDelayed(this, maxOf(80, interval - (SystemClock.elapsedRealtime() - started))) }
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, workerExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        try { handleScreenshot(result) } catch (e: Throwable) { Log.w(TAG, "scan failed", e) }
+                        next()
+                    }
+
+                    override fun onFailure(errorCode: Int) { next() } // secure window, too soon, screen off
+                })
+            } catch (e: Throwable) {
+                Log.w(TAG, "screenshot failed", e)
+                next()
+            }
+        }
+    }
+
+    private fun shouldScanImages(): Boolean {
+        val s = c.settings
+        if (!s.checkImages || modelFailed || c.pausedReason() != null) return false
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isInteractive) return false
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (km.isKeyguardLocked) return false
+        val pkg = try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null } ?: return true
+        return !isProtected(pkg)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun handleScreenshot(result: ScreenshotResult) {
+        val hw = result.hardwareBuffer
+        val full = try {
+            Bitmap.wrapHardwareBuffer(hw, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+        } finally {
+            hw.close()
+        }
+        full ?: return
+        val small = scaleToWidth(full, 540)
+        if (small !== full) full.recycle()
+
+        // Skip the model when the screen hasn't changed and the last look was clearly fine.
+        val thumb = thumbnail(small)
+        val unchanged = lastThumb?.let { meanDiff(it, thumb) < 2.0 } ?: false
+        lastThumb = thumb
+        if (unchanged && lastScore < 0.45f) { small.recycle(); return }
+
+        val m = model ?: try { NsfwModel(this).also { model = it } } catch (e: Throwable) {
+            Log.e(TAG, "model failed to load", e); modelFailed = true; small.recycle(); return
+        }
+        val score = regions(small).maxOf { r -> m.score(r).also { if (r !== small) r.recycle() } }
+        small.recycle()
+        lastScore = score
+
+        val s = c.settings
+        val hit = when {
+            score >= s.instantThreshold -> true
+            score >= s.visualThreshold -> { strikes++; strikes >= s.requiredStrikes }
+            else -> { strikes = 0; false }
+        }
+        if (hit) {
+            strikes = 0
+            lastThumb = null
+            main.post {
+                val pkg = try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null } ?: ""
+                if (!isProtected(pkg)) act(pkg, byText = false)
+            }
+        }
+    }
+
+    /** The whole screen plus its two halves, so a small picture on a busy page still counts. */
+    private fun regions(b: Bitmap): List<Bitmap> {
+        val w = b.width; val h = b.height
+        return if (h >= w) listOf(b, Bitmap.createBitmap(b, 0, 0, w, h / 2), Bitmap.createBitmap(b, 0, h / 2, w, h - h / 2))
+        else listOf(b, Bitmap.createBitmap(b, 0, 0, w / 2, h), Bitmap.createBitmap(b, w / 2, 0, w - w / 2, h))
+    }
+
+    private fun scaleToWidth(b: Bitmap, width: Int): Bitmap =
+        if (b.width <= width) b else Bitmap.createScaledBitmap(b, width, (b.height.toLong() * width / b.width).toInt(), true)
+
+    private fun thumbnail(b: Bitmap): IntArray {
+        val t = Bitmap.createScaledBitmap(b, 16, 16, true)
+        val px = IntArray(256)
+        t.getPixels(px, 0, 16, 0, 0, 16, 16)
+        t.recycle()
+        return IntArray(256) { (Color.red(px[it]) * 3 + Color.green(px[it]) * 6 + Color.blue(px[it])) / 10 }
+    }
+
+    private fun meanDiff(a: IntArray, b: IntArray): Double = a.indices.sumOf { abs(a[it] - b[it]) }.toDouble() / a.size
+
+    // ------------------------------------------------------------------ acting
+
+    private fun isProtected(pkg: String): Boolean =
+        pkg.isEmpty() || pkg == packageName || pkg in ALWAYS_SKIPPED || pkg in c.settings.neverScanned || c.isExempt(pkg)
+
+    private fun act(pkg: String, byText: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastActionAt < 1200) return
+        val escalate = pkg == lastActionPkg && now - lastActionAt < 6000
+        performGlobalAction(if (escalate) GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK)
+        lastActionAt = now
+        lastActionPkg = pkg
+        val app = appLabel(pkg)
+        Store.addEvent(Store.Event(System.currentTimeMillis(), pkg, app, byText))
+        if (c.settings.showAfterClose && now - lastCardAt > 8000) {
+            lastCardAt = now
+            main.postDelayed({
+                startActivity(Intent(this, AfterCloseActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra(AfterCloseActivity.EXTRA_PKG, pkg)
+                    .putExtra(AfterCloseActivity.EXTRA_APP, app)
+                    .putExtra(AfterCloseActivity.EXTRA_BROWSER, isBrowser(this, pkg)))
+            }, 450)
+        }
+    }
+
+    private fun appLabel(pkg: String): String = try {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    } catch (e: PackageManager.NameNotFoundException) { pkg }
+
+    companion object {
+        private const val TAG = "Xclude"
+        private const val TEXT_CHECK_DELAY_MS = 400L
+        private const val MAX_NODES = 4000
+        private const val MAX_CHARS = 40_000
+
+        /** A phrase only found in Xclude's own accessibility description (see strings.xml). */
+        const val TAMPER_MARKER = "xclude reads what's on your screen"
+        private val TAMPER_WORDS = listOf(
+            "uninstall", "force stop", "use {app}", "stop {app}", "turn off {app}", "{app} shortcut",
+            "clear storage", "clear data", "deactivate",
+        )
+
+        /** Never checked: the phone's own system screens, calls and emergency screens. */
+        val ALWAYS_SKIPPED = setOf(
+            "com.android.systemui", "android",
+            "com.google.android.dialer", "com.android.dialer", "com.samsung.android.dialer",
+            "com.android.incallui", "com.samsung.android.incallui", "com.android.phone",
+            "com.android.emergency", "com.google.android.apps.safetyhub",
+        )
+
+        @Volatile var instance: GuardService? = null
+            private set
+
+        fun isEnabled(context: Context): Boolean {
+            val want = ComponentName(context, GuardService::class.java).flattenToString()
+            val list = AndroidSettings.Secure.getString(context.contentResolver,
+                AndroidSettings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+            return list.split(':').any { it.equals(want, ignoreCase = true) }
+        }
+
+        fun canSeeImages() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+        private val KNOWN_BROWSERS = setOf(
+            "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "org.mozilla.firefox",
+            "org.mozilla.focus", "com.brave.browser", "com.microsoft.emmx", "com.opera.browser",
+            "com.opera.mini.native", "com.sec.android.app.sbrowser", "com.duckduckgo.mobile.android",
+            "com.vivaldi.browser", "com.kiwibrowser.browser", "com.UCMobile.intl", "com.mi.globalbrowser",
+        )
+
+        /** Browsers can't get a wrong-close pass or be "never checked": one tab can show anything. */
+        fun isBrowser(context: Context, pkg: String): Boolean {
+            if (pkg in KNOWN_BROWSERS) return true
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"))
+            return context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+                .any { it.activityInfo.packageName == pkg }
+        }
+    }
+}

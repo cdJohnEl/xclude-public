@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Xclude</string>
+    <!-- GuardService.TAMPER_MARKER must match the start of this text (lower case). -->
+    <string name="accessibility_description">Xclude reads what\'s on your screen to spot explicit images and words, and presses Back or Home when it finds them. It also steps out of its own uninstall and switch-off screens until the wait you chose is over. Everything happens on this phone: Xclude has no internet permission and keeps no screenshots.</string>
+    <string name="tamper_toast">Switching Xclude off waits %1$d hours. You can ask for it in the Xclude app.</string>
+</resources>
