@@ -19,6 +19,14 @@ for pkg in ("opennsfw2", "easyocr", "keras", "gdown", "winotify", "pystray"):
     binaries += b
     hiddenimports += h
 hiddenimports += collect_submodules("keras.src.backend.torch")
+# torchvision's compiled ops (_C_stable.pyd, image_stable.pyd and their DLLs) are
+# loaded by file path, not imported, so PyInstaller's hook misses the new names.
+import glob
+import importlib.util
+_tv_dir = os.path.dirname(importlib.util.find_spec("torchvision").origin)
+for _f in glob.glob(os.path.join(_tv_dir, "*.pyd")) + glob.glob(os.path.join(_tv_dir, "*.dll")):
+    binaries.append((_f, "torchvision"))
+
 # Packages that read their own version via importlib.metadata at import time.
 for dist in ("gdown", "keras", "opennsfw2", "easyocr", "torch", "torchvision", "numpy",
              "tqdm", "requests", "filelock", "packaging", "scikit-image", "pillow",
@@ -45,7 +53,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     excludes=["tensorflow", "tf_keras", "jax", "streamlit", "IPython", "jupyter", "notebook",
               "pytest", "torch.utils.tensorboard"],
-    module_collection_mode={"keras": "pyz+py", "opennsfw2": "pyz+py", "easyocr": "pyz+py"},
+    module_collection_mode={"torchvision": "pyz+py", "keras": "pyz+py", "opennsfw2": "pyz+py", "easyocr": "pyz+py"},
     noarchive=False,
 )
 pyz = PYZ(a.pure)

@@ -264,6 +264,8 @@ def self_test() -> int:
     """`NSFWBan.exe --self-test`: loads every part and both models, then exits.
     Used by the build workflow to prove the packaged exe works. Result in the log."""
     log = logging.getLogger("nsfw_ban")
+    os.environ.setdefault("TORCHVISION_WARN_WHEN_EXTENSION_LOADING_FAILS", "1")
+    logging.captureWarnings(True)
     try:
         import tkinter  # noqa: F401
 
