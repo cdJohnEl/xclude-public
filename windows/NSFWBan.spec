@@ -3,18 +3,32 @@
 # Output: dist\NSFWBan\NSFWBan.exe  (a folder build; the installer packs the folder)
 import os
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+# Keras must pick the PyTorch backend while PyInstaller inspects it too; otherwise
+# it looks for TensorFlow and skips its own submodules and opennsfw2's.
+os.environ["KERAS_BACKEND"] = "torch"
+
+from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 WIN = os.path.join(ROOT, "windows")
 
 datas, binaries, hiddenimports = [], [], []
-for pkg in ("opennsfw2", "easyocr", "keras", "winotify", "pystray"):
+for pkg in ("opennsfw2", "easyocr", "keras", "gdown", "winotify", "pystray"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
     hiddenimports += h
 hiddenimports += collect_submodules("keras.src.backend.torch")
+# Packages that read their own version via importlib.metadata at import time.
+for dist in ("gdown", "keras", "opennsfw2", "easyocr", "torch", "torchvision", "numpy",
+             "tqdm", "requests", "filelock", "packaging", "scikit-image", "pillow",
+             "opencv-python", "opencv-python-headless", "h5py", "optree", "ml_dtypes",
+             "rich", "namex", "absl-py", "beautifulsoup4", "imageio", "networkx",
+             "scipy", "matplotlib", "lazy_loader", "tifffile"):
+    try:
+        datas += copy_metadata(dist)
+    except Exception:
+        pass
 hiddenimports += ["pystray._win32", "PIL._tkinter_finder", "winreg"]
 
 # Model files fetched by windows\fetch_models.py (optional: without them the app
