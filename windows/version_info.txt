@@ -3,11 +3,11 @@ VSVersionInfo(
                     OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('040904B0', [
-      StringStruct('FileDescription', 'Shieldly screen guard'),
+      StringStruct('FileDescription', 'Xclude screen guard'),
       StringStruct('FileVersion', '1.0.0'),
-      StringStruct('InternalName', 'Shieldly'),
-      StringStruct('OriginalFilename', 'Shieldly.exe'),
-      StringStruct('ProductName', 'Shieldly'),
+      StringStruct('InternalName', 'Xclude'),
+      StringStruct('OriginalFilename', 'Xclude.exe'),
+      StringStruct('ProductName', 'Xclude'),
       StringStruct('ProductVersion', '1.0.0')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]

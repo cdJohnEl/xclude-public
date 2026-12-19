@@ -1,6 +1,6 @@
-# PyInstaller spec for Shieldly.  Build from the project folder with:
-#   pyinstaller windows\Shieldly.spec --noconfirm
-# Output: dist\Shieldly\Shieldly.exe  (a folder build; the installer packs the folder)
+# PyInstaller spec for Xclude.  Build from the project folder with:
+#   pyinstaller windows\Xclude.spec --noconfirm
+# Output: dist\Xclude\Xclude.exe  (a folder build; the installer packs the folder)
 import os
 
 # Keras must pick the PyTorch backend while PyInstaller inspects it too; otherwise
@@ -37,7 +37,7 @@ for dist in ("gdown", "keras", "opennsfw2", "easyocr", "torch", "torchvision", "
         datas += copy_metadata(dist)
     except Exception:
         pass
-hiddenimports += ["pystray._win32", "PIL._tkinter_finder", "winreg"]
+hiddenimports += ["brand_icons", "pystray._win32", "PIL._tkinter_finder", "winreg"]
 
 # Model files fetched by windows\fetch_models.py (optional: without them the app
 # downloads the models on first start instead).
@@ -46,7 +46,7 @@ if os.path.isdir(models):
     datas.append((models, "models"))
 
 a = Analysis(
-    [os.path.join(ROOT, "shieldly_app.py")],
+    [os.path.join(ROOT, "xclude_app.py")],
     pathex=[ROOT],
     binaries=binaries,
     datas=datas,
@@ -63,10 +63,10 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Shieldly",
-    icon=os.path.join(WIN, "shieldly.ico"),
+    name="Xclude",
+    icon=os.path.join(WIN, "brand", "out", "xclude.ico"),
     version=os.path.join(WIN, "version_info.txt"),
     console=False,          # tray app: no console window
     upx=False,              # UPX breaks torch DLLs and upsets antivirus tools
 )
-coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Shieldly")
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Xclude")

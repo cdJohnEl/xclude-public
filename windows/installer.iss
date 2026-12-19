@@ -1,20 +1,24 @@
-; Inno Setup script for Shieldly.  Build after PyInstaller:
+; Inno Setup script for Xclude.  Build after PyInstaller:
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" windows\installer.iss
-; Output: windows\Output\Shieldly-Setup-<version>.exe
+; Output: windows\Output\Xclude-Setup-<version>.exe
 ; Installs for the current user only, so no administrator rights are needed.
 
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
 #endif
-#define MyAppName "Shieldly"
-#define MyAppExe "Shieldly.exe"
+#define MyAppName "Xclude"
+#define MyAppExe "Xclude.exe"
 
 [Setup]
 AppId={{6F1C2A7E-4B9D-4E0A-9C61-2D7B5E3A8F10}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppPublisher=Shieldly
+AppPublisher=Xclude
 DefaultDirName={autopf}\{#MyAppName}
+; Same AppId as the earlier Shieldly builds, so this upgrades that install in place
+; (one entry in Apps). Always use the new folder name, not the old Shieldly folder.
+UsePreviousAppDir=no
+UsePreviousGroup=no
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -22,14 +26,17 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
-OutputBaseFilename=Shieldly-Setup-{#MyAppVersion}
-SetupIconFile=shieldly.ico
+OutputBaseFilename=Xclude-Setup-{#MyAppVersion}
+SetupIconFile=brand\out\xclude.ico
+; Brand images (made by make_brand_assets.py), several sizes for high-DPI screens.
+WizardImageFile=brand\out\wizard-100.bmp,brand\out\wizard-125.bmp,brand\out\wizard-150.bmp,brand\out\wizard-200.bmp,brand\out\wizard-250.bmp
+WizardSmallImageFile=brand\out\wizard-small-100.bmp,brand\out\wizard-small-125.bmp,brand\out\wizard-small-150.bmp,brand\out\wizard-small-200.bmp,brand\out\wizard-small-250.bmp
 UninstallDisplayIcon={app}\{#MyAppExe}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ; Asks the user to close a running copy before installing over it or uninstalling.
-AppMutex=Shieldly.SingleInstance
+AppMutex=Xclude.SingleInstance
 CloseApplications=yes
 
 [Languages]
@@ -39,8 +46,17 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "startup"; Description: "Start {#MyAppName} when I sign in to Windows"; GroupDescription: "Start-up:"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; Leftovers from the app's earlier name, Shieldly: program folder, shortcuts and logs.
+; (Settings in %APPDATA%\Shieldly are moved over by Xclude itself on first start.)
+Type: filesandordirs; Name: "{autopf}\Shieldly"
+Type: files; Name: "{autoprograms}\Shieldly.lnk"
+Type: files; Name: "{autoprograms}\Uninstall Shieldly.lnk"
+Type: files; Name: "{autodesktop}\Shieldly.lnk"
+Type: filesandordirs; Name: "{localappdata}\Shieldly"
+
 [Files]
-Source: "..\dist\Shieldly\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\Xclude\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
@@ -48,6 +64,8 @@ Name: "{autoprograms}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [Registry]
+; Remove the earlier name's start-with-Windows entry (Xclude's own is added below).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Shieldly"; Flags: deletevalue
 ; Same value the app's own "Start with Windows" switch reads and writes.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExe}"" --background"; Tasks: startup; Flags: uninsdeletevalue
 
@@ -58,10 +76,19 @@ Filename: "{app}\{#MyAppExe}"; Description: "Start {#MyAppName} now"; Flags: now
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#MyAppExe} /F"; Flags: runhidden; RunOnceId: "StopApp"
 
 [UninstallDelete]
-; Log and saved captures. Settings in %APPDATA%\Shieldly are kept for a reinstall.
+; Log and saved captures. Settings in %APPDATA%\Xclude are kept for a reinstall.
 Type: filesandordirs; Name: "{localappdata}\{#MyAppName}"
 
 [Code]
+// Stop a running copy under the earlier name before its folder is removed.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM Shieldly.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;
+
 // The start-with-Windows value may also have been set from the app's own menu.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin

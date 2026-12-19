@@ -1,7 +1,7 @@
 """Settings, folders and the "Start with Windows" switch for the tray app.
 
-Settings live in %APPDATA%\\Shieldly\\settings.json; the log and saved captures
-in %LOCALAPPDATA%\\Shieldly. Everything here imports on any OS so it can be tested.
+Settings live in %APPDATA%\\Xclude\\settings.json; the log and saved captures
+in %LOCALAPPDATA%\\Xclude. Everything here imports on any OS so it can be tested.
 """
 import json
 import os
@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict, dataclass, field, fields
 from typing import List
 
-APP_NAME = "Shieldly"
+APP_NAME = "Xclude"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = APP_NAME  # same value name the installer writes
 
@@ -32,7 +32,7 @@ def settings_path() -> str:
 
 
 def log_path() -> str:
-    return os.path.join(data_dir(), "shieldly.log")
+    return os.path.join(data_dir(), "xclude.log")
 
 
 @dataclass
@@ -99,7 +99,7 @@ def startup_command() -> str:
     exe = sys.executable
     if exe.lower().endswith("python.exe"):
         exe = exe[: -len("python.exe")] + "pythonw.exe"
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shieldly_app.py")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "xclude_app.py")
     return f'"{exe}" "{script}" --background'
 
 
@@ -129,3 +129,50 @@ def set_startup_enabled(enabled: bool) -> None:
                 winreg.DeleteValue(key, RUN_VALUE)
             except FileNotFoundError:
                 pass
+
+
+# ------------------------- moving over from old names -------------------------
+
+OLD_APP_NAMES = ("Shieldly", "NSFW Ban")  # earlier names of this app
+
+
+def migrate_old_settings(appdata_root: str = None) -> bool:
+    """Copies settings.json from an earlier name's folder if Xclude has none yet.
+    Returns True when something was copied."""
+    root = appdata_root or os.path.dirname(config_dir())
+    new = os.path.join(root, APP_NAME, "settings.json")
+    if os.path.exists(new):
+        return False
+    for old_name in OLD_APP_NAMES:
+        old = os.path.join(root, old_name, "settings.json")
+        if os.path.isfile(old):
+            save_settings(load_settings(old), new)
+            import shutil
+
+            shutil.rmtree(os.path.dirname(old), ignore_errors=True)  # don't leave it behind
+            return True
+    return False
+
+
+def migrate_old_startup() -> bool:
+    """Removes start-with-Windows entries left by earlier names. If one was on,
+    Xclude's own entry is switched on instead. Returns True if one was found."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    found = False
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        for old_name in OLD_APP_NAMES:
+            try:
+                winreg.QueryValueEx(key, old_name)
+            except OSError:
+                continue
+            found = True
+            try:
+                winreg.DeleteValue(key, old_name)
+            except OSError:
+                pass
+    if found:
+        set_startup_enabled(True)
+    return found

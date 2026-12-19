@@ -1,4 +1,4 @@
-# Everything needed to build Shieldly.exe (on Windows, Python 3.11 or 3.12)
+# Everything needed to build Xclude.exe (on Windows, Python 3.11 or 3.12)
 -r ../requirements-windows.txt
 pyinstaller>=6.10
 pyinstaller-hooks-contrib>=2024.8

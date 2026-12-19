@@ -36,5 +36,18 @@ def test_out_of_range_values_are_clamped():
 
 
 def test_guard_never_acts_on_its_own_windows():
-    assert choose_action("shieldly.exe", True, True) == "skip"
+    assert choose_action("xclude.exe", True, True) == "skip"
     assert choose_action("winword.exe", True, True, is_own_process=True) == "skip"
+
+
+def test_settings_move_over_from_the_old_name(tmp_path):
+    from app_settings import migrate_old_settings
+
+    save_settings(Settings(required_strikes=4), str(tmp_path / "Shieldly" / "settings.json"))
+    assert migrate_old_settings(str(tmp_path)) is True
+    assert load_settings(str(tmp_path / "Xclude" / "settings.json")).required_strikes == 4
+    assert not (tmp_path / "Shieldly").exists()
+    # A second start leaves Xclude's own settings alone.
+    save_settings(Settings(required_strikes=2), str(tmp_path / "Xclude" / "settings.json"))
+    assert migrate_old_settings(str(tmp_path)) is False
+    assert load_settings(str(tmp_path / "Xclude" / "settings.json")).required_strikes == 2

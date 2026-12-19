@@ -1,11 +1,11 @@
-"""Shieldly for Windows: the screen guard as a system-tray app.
+"""Xclude for Windows: the screen guard as a system-tray app.
 
 Tray menu: Pause / Resume, Settings..., Start with Windows, Open log, Quit.
 The guard runs in a background thread; the Settings window (tkinter) runs on the
 main thread; the tray icon (pystray) runs its own thread.
 
-Run from source:  pythonw shieldly_app.py
-Packaged:         Shieldly.exe  (see windows/BUILD_WINDOWS.md)
+Run from source:  pythonw xclude_app.py
+Packaged:         Xclude.exe  (see windows/BUILD_WINDOWS.md)
 """
 import logging
 import logging.handlers
@@ -15,8 +15,8 @@ import subprocess
 import sys
 import threading
 
-APP_TITLE = "Shieldly"
-MUTEX_NAME = "Shieldly.SingleInstance"  # the installer checks this name too (AppMutex)
+APP_TITLE = "Xclude"
+MUTEX_NAME = "Xclude.SingleInstance"  # the installer checks this name too (AppMutex)
 
 
 # ------------------------------- early setup -------------------------------
@@ -57,7 +57,7 @@ def _setup_logging() -> logging.Logger:
         stream = open(os.path.join(data_dir(), "console.log"), "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or stream
         sys.stderr = sys.stderr or stream
-    return logging.getLogger("shieldly")
+    return logging.getLogger("xclude")
 
 
 def _already_running() -> bool:
@@ -74,23 +74,10 @@ def _already_running() -> bool:
 # --------------------------------- icons ---------------------------------
 
 def make_icon_image(state: str = "on", size: int = 64):
-    """A shield: red = watching, grey = paused, amber = loading, black = error."""
-    from PIL import Image, ImageDraw
+    """The Xclude soft X: amber = watching, dim amber = starting, grey = paused, coral = error."""
+    from brand_icons import tray_icon
 
-    colour = {"on": (200, 30, 45), "paused": (130, 130, 130),
-              "loading": (225, 150, 20), "error": (40, 40, 40)}[state]
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    s = size / 64
-    shield = [(32 * s, 3 * s), (58 * s, 12 * s), (55 * s, 38 * s), (32 * s, 61 * s),
-              (9 * s, 38 * s), (6 * s, 12 * s)]
-    d.polygon(shield, fill=colour, outline=(255, 255, 255, 255))
-    if state != "paused":  # "no" slash across the shield
-        d.line([(18 * s, 18 * s), (46 * s, 46 * s)], fill=(255, 255, 255, 255), width=max(2, int(7 * s)))
-    else:  # pause bars
-        d.rectangle([22 * s, 22 * s, 28 * s, 42 * s], fill=(255, 255, 255, 255))
-        d.rectangle([36 * s, 22 * s, 42 * s, 42 * s], fill=(255, 255, 255, 255))
-    return img
+    return tray_icon(state, size)
 
 
 # ------------------------------- the app -------------------------------
@@ -101,7 +88,7 @@ class TrayApp:
 
         from app_settings import load_settings
 
-        self.log = logging.getLogger("shieldly")
+        self.log = logging.getLogger("xclude")
         self.background = background
         self.settings = load_settings()
         self.state = "loading"          # loading | on | paused | error
@@ -115,7 +102,7 @@ class TrayApp:
 
         import pystray
 
-        self.icon = pystray.Icon("shieldly", make_icon_image("loading"), APP_TITLE + ": starting...",
+        self.icon = pystray.Icon("xclude", make_icon_image("loading"), APP_TITLE + ": starting...",
                                  menu=self._menu(pystray))
 
     # ---- tray menu ----
@@ -200,12 +187,12 @@ class TrayApp:
             self.watcher.engine.score_images([Image.new("RGB", (224, 224))])
             self._set_state("on")
             if not self.background:
-                self.notify("Shieldly is on. Right-click the shield in the tray for options.")
+                self.notify("Xclude is on. Right-click the X in the tray for options.")
             self.watcher.start()
         except Exception as exc:
             self.log.exception("The guard stopped because of an error")
             self._set_state("error")
-            self.notify(f"Shieldly stopped: {exc}. Open the log from the tray menu.")
+            self.notify(f"Xclude stopped: {exc}. Open the log from the tray menu.")
 
     # ---- settings window (tkinter thread only) ----
 
@@ -261,9 +248,9 @@ class TrayApp:
 
 
 def self_test() -> int:
-    """`Shieldly.exe --self-test`: loads every part and both models, then exits.
+    """`Xclude.exe --self-test`: loads every part and both models, then exits.
     Used by the build workflow to prove the packaged exe works. Result in the log."""
-    log = logging.getLogger("shieldly")
+    log = logging.getLogger("xclude")
     os.environ.setdefault("TORCHVISION_WARN_WHEN_EXTENSION_LOADING_FAILS", "1")
     logging.captureWarnings(True)
     try:
@@ -365,17 +352,27 @@ def main(argv=None):
         return self_test()
 
     if sys.platform != "win32":
-        print("Shieldly's screen guard only runs on Windows.")
+        print("Xclude's screen guard only runs on Windows.")
         return 1
     if _already_running():
         import ctypes
 
         ctypes.windll.user32.MessageBoxW(
-            None, "Shieldly is already running. Look for the shield icon in the tray "
+            None, "Xclude is already running. Look for the X icon in the tray "
                   "(you may need to click the ^ arrow next to the clock).", APP_TITLE, 0x40)
         return 0
 
-    log.info("Starting Shieldly (%s)", "background" if "--background" in argv else "interactive")
+    from app_settings import migrate_old_settings, migrate_old_startup
+
+    try:
+        if migrate_old_settings():
+            log.info("Moved settings over from the app's earlier name")
+        if migrate_old_startup():
+            log.info("Replaced the earlier name's start-with-Windows entry with Xclude's")
+    except Exception:
+        log.exception("Could not move over settings from the earlier name")
+
+    log.info("Starting Xclude (%s)", "background" if "--background" in argv else "interactive")
     TrayApp(background="--background" in argv).run()
     return 0
 

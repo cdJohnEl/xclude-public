@@ -9,4 +9,4 @@ dist/
 .venv-build/
 windows/models/
 windows/Output/
-windows/shieldly.ico
+windows/brand/out/
