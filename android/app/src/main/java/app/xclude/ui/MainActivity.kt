@@ -48,6 +48,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Store.init(this)
+        Diag.init(this)
+        if (GuardService.isStuck(this)) Diag.log("app opened: switched on in Accessibility, but not running")
         setContent { XcludeTheme { App() } }
     }
 }
@@ -261,6 +263,15 @@ private fun Home(go: (Screen) -> Unit) {
         // ---- status
         Card {
             when {
+                GuardService.isStuck(ctx) -> {
+                    Text("Xclude is switched on, but it isn't running", style = MaterialTheme.typography.titleLarge, color = Coral)
+                    Spacer(Modifier.height(6.dp))
+                    MutedText("Your phone stopped it in the background, so it isn't checking anything right now. Switch Xclude off and back on in Accessibility to start it again. The card below helps stop this happening again.")
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Open Accessibility settings")
+                    }
+                }
                 !enabled -> {
                     Text("Xclude isn't watching yet", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(6.dp))
@@ -287,6 +298,11 @@ private fun Home(go: (Screen) -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     MutedText(if (GuardService.canSeeImages()) "It checks images and words on your screen and backs out of anything explicit."
                           else "It checks words on your screen. Checking images needs Android 11 or later.")
+                    if (GuardService.startedAt > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        MutedText("Running since ${fmtTime(GuardService.startedAt)}." +
+                            (if (GuardService.lastImageCheckAt > 0) " Last image check ${fmtTime(GuardService.lastImageCheckAt)}." else ""))
+                    }
                 }
             }
             if (needsNotif) {
@@ -296,6 +312,8 @@ private fun Home(go: (Screen) -> Unit) {
                 }
             }
         }
+
+        if (enabled) KeepRunningCard()
 
         val week = Store.history().count { it.time > System.currentTimeMillis() - 7 * 86_400_000L }
         if (week > 0) {
@@ -632,10 +650,69 @@ private fun HistoryScreen(back: () -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
         OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) { Text("Delete history") }
-        MutedText("Your settings, note and any waits stay as they are.", Modifier.padding(top = 6.dp))
+        MutedText("This also deletes the technical log. Your settings, note and any waits stay as they are.", Modifier.padding(top = 6.dp))
     }
     if (confirm) ConfirmDialog("Delete the history?", "This removes every entry above from this phone.", "Delete",
-        onConfirm = { Store.wipeHistory() }, onDismiss = { confirm = false })
+        onConfirm = { Store.wipeHistory(); Diag.clear() }, onDismiss = { confirm = false })
+}
+
+// ---------------------------------------------------------------- keep running
+
+private val isXiaomi = Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco")
+
+private fun prefs(ctx: Context) = ctx.getSharedPreferences("setup", Context.MODE_PRIVATE)
+
+/** Phones stop background apps to save battery; Android then switches the guard off quietly. */
+@Composable
+private fun KeepRunningCard() {
+    val ctx = LocalContext.current
+    val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+    val batteryOk = pm.isIgnoringBatteryOptimizations(ctx.packageName)
+    var autostartDone by remember { mutableStateOf(prefs(ctx).getBoolean("autostart_done", false)) }
+    if (batteryOk && (!isXiaomi || autostartDone)) return
+
+    fun open(intent: Intent, fallback: Intent? = null) {
+        GuardService.allowSetupScreens()
+        try { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        catch (e: Exception) { fallback?.let { try { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (x: Exception) {} } }
+    }
+    val appInfo = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+
+    Spacer(Modifier.height(12.dp))
+    Card {
+        Text("Keep Xclude running", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(6.dp))
+        MutedText("To save battery, your phone can stop Xclude in the background, and then it quietly stops watching. These steps keep it on.")
+        if (!batteryOk) {
+            Spacer(Modifier.height(12.dp))
+            Text("1. Let it run in the background", style = MaterialTheme.typography.titleSmall)
+            MutedText("Choose Allow when your phone asks.")
+            @Suppress("BatteryLife")
+            TextButton(onClick = {
+                open(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")),
+                    Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }) { Text("Allow background running") }
+        } else {
+            Spacer(Modifier.height(8.dp))
+            MutedText("✓ Background running is allowed.")
+        }
+        if (isXiaomi && !autostartDone) {
+            Spacer(Modifier.height(12.dp))
+            Text("${if (batteryOk) "1" else "2"}. Turn on Autostart", style = MaterialTheme.typography.titleSmall)
+            MutedText("On Xiaomi, Redmi and POCO phones, find Xclude in the Autostart list and switch it on.")
+            TextButton(onClick = {
+                open(Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"), appInfo)
+            }) { Text("Open Autostart") }
+            Text("${if (batteryOk) "2" else "3"}. Set Battery saver to No restrictions", style = MaterialTheme.typography.titleSmall)
+            MutedText("In App info, tap Battery saver (or App battery usage) and choose No restrictions. Xclude lets you through to that page for the next 3 minutes.")
+            TextButton(onClick = { open(appInfo) }) { Text("Open App info") }
+            Text("${if (batteryOk) "3" else "4"}. Lock it in recent apps", style = MaterialTheme.typography.titleSmall)
+            MutedText("Open your recent apps, press and hold Xclude, and tap the lock.")
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = { prefs(ctx).edit().putBoolean("autostart_done", true).apply(); autostartDone = true },
+                modifier = Modifier.fillMaxWidth()) { Text("I've done these") }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- about
@@ -651,6 +728,15 @@ private fun AboutScreen(back: () -> Unit) {
         Text("Only the time and the app's name for each close, so you can see your progress. Screenshots are checked in memory and thrown away. Xclude has no internet permission, so nothing can leave your phone.")
         Heading("What it can't do")
         Text("Android hides some screens from every app, such as incognito tabs and some video apps, so images there can't be checked; words usually still can. Images need Android 11 or later. Restarting in safe mode switches Xclude off.")
+        Heading("If Xclude stops working")
+        Text("Xclude keeps a short technical log on this phone: when the guard started and stopped, memory warnings and errors. Never what was on screen. Sharing it helps find out why it stopped.")
+        val ctx = LocalContext.current
+        TextButton(onClick = {
+            val text = Diag.header(ctx) +
+                "Switched on: ${GuardService.isEnabled(ctx)}, running: ${GuardService.instance != null}\n\n" + Diag.read()
+            ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "Xclude diagnostics").putExtra(Intent.EXTRA_TEXT, text), "Share diagnostics"))
+        }) { Text("Share diagnostics") }
         Spacer(Modifier.height(16.dp))
         MutedText("Xclude is free. Made by Chimdike John.")
     }

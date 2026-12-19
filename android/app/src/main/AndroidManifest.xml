@@ -4,6 +4,8 @@
 
     <!-- No INTERNET permission: Xclude cannot send anything off the phone. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lets Xclude ask to be left running; phones that stop it in the background switch the guard off. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <queries>
         <!-- The app list on "Apps never checked". -->

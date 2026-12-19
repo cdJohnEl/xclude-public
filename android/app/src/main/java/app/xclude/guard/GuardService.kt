@@ -22,6 +22,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import androidx.annotation.RequiresApi
 import app.xclude.R
+import app.xclude.core.Diag
 import app.xclude.core.Keywords
 import app.xclude.core.Kind
 import app.xclude.core.Store
@@ -37,12 +38,22 @@ import kotlin.math.abs
  * Words: the text Android exposes for every app (page text, titles, the address bar).
  * Images: AccessibilityService.takeScreenshot (Android 11 and later), scored on the phone.
  * Acting: the Back action first; if the same app shows it again within a few seconds, Home.
+ *
+ * Kept light on purpose: phones like Xiaomi's stop apps that use a lot of processor time
+ * in the background, and Android then quietly switches the guard off. Words are read on
+ * their own thread, and image checks space themselves out on slow phones.
  */
 class GuardService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var worker: HandlerThread
     private lateinit var workerHandler: Handler
     private lateinit var workerExecutor: Executor
+    private lateinit var wordsThread: HandlerThread
+    private lateinit var wordsHandler: Handler
+    private var scans = 0
+    private var scanMsTotal = 0L
+    private var halfToggle = false
+    private val screenshotFailures = mutableMapOf<Int, Int>()
     private var model: NsfwModel? = null
     private var modelFailed = false
 
@@ -61,17 +72,24 @@ class GuardService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         Store.init(this)
+        Diag.init(this)
+        val upSec = (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()) / 1000
+        Diag.log("guard started (app process up ${upSec}s)")
         instance = this
+        startedAt = System.currentTimeMillis()
         running = true
         worker = HandlerThread("xclude-scan", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
         workerHandler = Handler(worker.looper)
         workerExecutor = Executor { workerHandler.post(it) }
+        wordsThread = HandlerThread("xclude-words", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+        wordsHandler = Handler(wordsThread.looper)
         main.post(tick)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) workerHandler.postDelayed(imageScan, 1500)
         Store.notifyChanged()
     }
 
     override fun onDestroy() {
+        Diag.log("guard stopped (switched off, or Android closed it)")
         running = false
         instance = null
         main.removeCallbacksAndMessages(null)
@@ -79,11 +97,22 @@ class GuardService : AccessibilityService() {
             workerHandler.post { model?.close(); model = null }
             worker.quitSafely()
         }
+        if (::wordsThread.isInitialized) wordsThread.quitSafely()
         Store.notifyChanged()
         super.onDestroy()
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() { Diag.log("interrupted by Android") }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) Diag.log("Android is low on memory (level $level)")
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        Diag.log("Android is very low on memory")
+    }
 
     // ------------------------------------------------------------------ events
 
@@ -92,7 +121,10 @@ class GuardService : AccessibilityService() {
         // Throttle, not debounce: a page that keeps changing is still checked every ~0.4 s.
         if (!textCheckPending) {
             textCheckPending = true
-            main.postDelayed({ textCheckPending = false; checkWords() }, TEXT_CHECK_DELAY_MS)
+            wordsHandler.postDelayed({
+                textCheckPending = false
+                try { checkWords() } catch (e: Throwable) { Diag.log("word check failed: ${e.javaClass.simpleName}") }
+            }, TEXT_CHECK_DELAY_MS)
         }
     }
 
@@ -111,7 +143,9 @@ class GuardService : AccessibilityService() {
 
     // ------------------------------------------------------------------ words
 
+    /** Runs on the words thread, never the main thread. */
     private fun checkWords() {
+        lastWordsCheckAt = System.currentTimeMillis()
         val root = try { rootInActiveWindow } catch (e: Exception) { null } ?: return
         val pkg = root.packageName?.toString() ?: return
         if (pkg == packageName) return
@@ -122,13 +156,13 @@ class GuardService : AccessibilityService() {
 
         val text = collectText(root)
         if (needTamper && isTamperScreen(pkg, text)) {
-            stepAwayFromSettings()
+            main.post { stepAwayFromSettings() }
             return
         }
         if (needWords && Keywords.find(text).isNotEmpty()) {
-            act(pkg, byText = true)
+            main.post { act(pkg, byText = true) }
             // Back may only have closed the keyboard or a menu: look again, then go Home.
-            main.postDelayed({
+            wordsHandler.postDelayed({
                 val again = try { rootInActiveWindow } catch (e: Exception) { null }
                 if (again?.packageName?.toString() == pkg && Keywords.find(collectText(again)).isNotEmpty()) {
                     performGlobalAction(GLOBAL_ACTION_HOME)
@@ -170,6 +204,11 @@ class GuardService : AccessibilityService() {
         if (name !in t) return false
         if ("packageinstaller" in pkg) return true
         if (TAMPER_MARKER in t) return true // our own accessibility description, shown on its switch page
+        if (SystemClock.elapsedRealtime() < setupGraceUntil) {
+            // Opened from Xclude's "keep running" card: battery and Autostart pages are fine,
+            // but switching off, force-stopping or wiping Xclude still waits.
+            return GRACE_STILL_BLOCKED.any { it.replace("{app}", name) in t }
+        }
         return TAMPER_WORDS.any { it.replace("{app}", name) in t }
     }
 
@@ -196,15 +235,27 @@ class GuardService : AccessibilityService() {
                 return
             }
             val started = SystemClock.elapsedRealtime()
-            val next = { workerHandler.postDelayed(this, maxOf(80, interval - (SystemClock.elapsedRealtime() - started))) }
+            // On slow phones, rest at least 1.5x as long as the last check took, so the guard
+            // never keeps the processor busy (that is what gets apps stopped in the background).
+            val next = {
+                val took = SystemClock.elapsedRealtime() - started
+                workerHandler.postDelayed(this, maxOf(interval - took, (lastScanMs * 3) / 2, 80))
+            }
             try {
                 takeScreenshot(Display.DEFAULT_DISPLAY, workerExecutor, object : TakeScreenshotCallback {
                     override fun onSuccess(result: ScreenshotResult) {
-                        try { handleScreenshot(result) } catch (e: Throwable) { Log.w(TAG, "scan failed", e) }
+                        try { handleScreenshot(result) } catch (e: Throwable) {
+                            Log.w(TAG, "scan failed", e); Diag.log("image check failed: ${e.javaClass.simpleName}: ${e.message}")
+                        }
                         next()
                     }
 
-                    override fun onFailure(errorCode: Int) { next() } // secure window, too soon, screen off
+                    override fun onFailure(errorCode: Int) { // secure window, too soon, screen off
+                        val n = (screenshotFailures[errorCode] ?: 0) + 1
+                        screenshotFailures[errorCode] = n
+                        if (n == 1 || n % 200 == 0) Diag.log("screenshot refused, code $errorCode (x$n)")
+                        next()
+                    }
                 })
             } catch (e: Throwable) {
                 Log.w(TAG, "screenshot failed", e)
@@ -233,6 +284,7 @@ class GuardService : AccessibilityService() {
             hw.close()
         }
         full ?: return
+        lastImageCheckAt = System.currentTimeMillis()
         val small = scaleToWidth(full, 540)
         if (small !== full) full.recycle()
 
@@ -242,12 +294,26 @@ class GuardService : AccessibilityService() {
         lastThumb = thumb
         if (unchanged && lastScore < 0.45f) { small.recycle(); return }
 
-        val m = model ?: try { NsfwModel(this).also { model = it } } catch (e: Throwable) {
-            Log.e(TAG, "model failed to load", e); modelFailed = true; small.recycle(); return
+        val m = model ?: try {
+            NsfwModel(this).also { model = it; Diag.log("image model loaded") }
+        } catch (e: Throwable) {
+            Log.e(TAG, "model failed to load", e); Diag.log("image model failed to load: ${e.message}")
+            modelFailed = true; small.recycle(); return
         }
-        val score = regions(small).maxOf { r -> m.score(r).also { if (r !== small) r.recycle() } }
-        small.recycle()
+        // The whole screen and one half each time (the halves take turns), so a small
+        // picture on a busy page is still seen. Anything a little suspicious gets all three.
+        val t0 = SystemClock.elapsedRealtime()
+        val (top, bottom) = halves(small)
+        halfToggle = !halfToggle
+        val fullScore = m.score(small)
+        val firstHalf = m.score(if (halfToggle) top else bottom)
+        var score = maxOf(fullScore, firstHalf)
+        if (score >= 0.30f) score = maxOf(score, m.score(if (halfToggle) bottom else top))
+        top.recycle(); bottom.recycle(); small.recycle()
         lastScore = score
+        lastScanMs = SystemClock.elapsedRealtime() - t0
+        scans++; scanMsTotal += lastScanMs
+        if (scans == 3 || scans % 500 == 0) Diag.log("image checks take about ${scanMsTotal / scans} ms ($scans so far)")
 
         val s = c.settings
         val hit = when {
@@ -265,11 +331,11 @@ class GuardService : AccessibilityService() {
         }
     }
 
-    /** The whole screen plus its two halves, so a small picture on a busy page still counts. */
-    private fun regions(b: Bitmap): List<Bitmap> {
+    /** Top and bottom halves (left and right in landscape). */
+    private fun halves(b: Bitmap): Pair<Bitmap, Bitmap> {
         val w = b.width; val h = b.height
-        return if (h >= w) listOf(b, Bitmap.createBitmap(b, 0, 0, w, h / 2), Bitmap.createBitmap(b, 0, h / 2, w, h - h / 2))
-        else listOf(b, Bitmap.createBitmap(b, 0, 0, w / 2, h), Bitmap.createBitmap(b, w / 2, 0, w - w / 2, h))
+        return if (h >= w) Bitmap.createBitmap(b, 0, 0, w, h / 2) to Bitmap.createBitmap(b, 0, h / 2, w, h - h / 2)
+        else Bitmap.createBitmap(b, 0, 0, w / 2, h) to Bitmap.createBitmap(b, w / 2, 0, w - w / 2, h)
     }
 
     private fun scaleToWidth(b: Bitmap, width: Int): Bitmap =
@@ -293,6 +359,7 @@ class GuardService : AccessibilityService() {
     private fun act(pkg: String, byText: Boolean) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastActionAt < 1200) return
+        Diag.log("stepped in (${if (byText) "words" else "image"})")
         val escalate = pkg == lastActionPkg && now - lastActionAt < 6000
         performGlobalAction(if (escalate) GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK)
         lastActionAt = now
@@ -318,11 +385,16 @@ class GuardService : AccessibilityService() {
     companion object {
         private const val TAG = "Xclude"
         private const val TEXT_CHECK_DELAY_MS = 400L
-        private const val MAX_NODES = 4000
+        private const val MAX_NODES = 2500
         private const val MAX_CHARS = 40_000
 
         /** A phrase only found in Xclude's own accessibility description (see strings.xml). */
         const val TAMPER_MARKER = "xclude reads what's on your screen"
+        /** Still blocked while the "keep running" card has opened App info or battery pages. */
+        private val GRACE_STILL_BLOCKED = listOf(
+            "force stop?", "stop {app}?", "delete app data", "clear data?", "clear storage?",
+            "use {app}", "turn off {app}", "{app} shortcut", "deactivate",
+        )
         private val TAMPER_WORDS = listOf(
             "uninstall", "force stop", "use {app}", "stop {app}", "turn off {app}", "{app} shortcut",
             "clear storage", "clear data", "deactivate",
@@ -338,6 +410,20 @@ class GuardService : AccessibilityService() {
 
         @Volatile var instance: GuardService? = null
             private set
+        @Volatile var startedAt = 0L
+            private set
+        @Volatile var lastWordsCheckAt = 0L
+            private set
+        @Volatile var lastImageCheckAt = 0L
+            private set
+        @Volatile private var lastScanMs = 0L
+        @Volatile private var setupGraceUntil = 0L
+
+        /** Lets the user reach Xclude's battery and Autostart pages for a few minutes. */
+        fun allowSetupScreens(ms: Long = 180_000) { setupGraceUntil = SystemClock.elapsedRealtime() + ms }
+
+        /** Switched on in Accessibility settings, but Android isn't running it. */
+        fun isStuck(context: Context) = isEnabled(context) && instance == null
 
         fun isEnabled(context: Context): Boolean {
             val want = ComponentName(context, GuardService::class.java).flattenToString()

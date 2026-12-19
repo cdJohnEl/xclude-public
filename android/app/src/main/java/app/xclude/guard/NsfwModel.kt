@@ -22,7 +22,7 @@ class NsfwModel(context: Context) : AutoCloseable {
         val fd = context.assets.openFd("open_nsfw.tflite")
         val model = FileInputStream(fd.fileDescriptor).channel
             .map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
-        interpreter = Interpreter(model, Interpreter.Options().setNumThreads(4))
+        interpreter = Interpreter(model, Interpreter.Options().setNumThreads(2))
     }
 
     /** Probability (0 to 1) that [bitmap] is explicit. */
