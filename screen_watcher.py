@@ -411,7 +411,8 @@ class LocalScreenWatcher:
         with self._respond_lock:  # the image and text threads can both get here
             self._respond_locked(reason, hit_point, score, from_text, img)
 
-    def _respond_locked(self, reason: str, hit_point, score: float, from_text: bool, img: Image.Image):
+    def _respond_locked(self, reason: str, hit_point, score: float, from_text: bool,
+                        img: Optional[Image.Image]):
         now = time.time()
         if now - self.last_alert_time < self.cooldown_sec:
             return
@@ -427,6 +428,9 @@ class LocalScreenWatcher:
                 log.exception("on_alert callback failed")
 
         if self.save_evidence:
+            if img is None:
+                from PIL import ImageGrab
+                img = ImageGrab.grab(all_screens=True)
             img.save(os.path.join(self.evidence_dir, datetime.now().strftime("flag_%Y%m%d_%H%M%S.jpg")))
 
         if self.show_toasts:
@@ -471,30 +475,56 @@ class LocalScreenWatcher:
                 times.append(time.perf_counter() - t)
         return times
 
+    def _monitors(self, sct) -> List[Tuple[dict, str]]:
+        monitors = sct.monitors[1:] if self.all_monitors else sct.monitors[1:2]
+        return [(m, f"Mon{i}" if len(monitors) > 1 else "") for i, m in enumerate(monitors, start=1)]
+
+    def _start_text_reader(self):
+        """The text reader runs in its own low-priority process (see ocr_worker.py).
+        Falls back to reading text in this process if that can't start."""
+        try:
+            from ocr_worker import OcrWorker
+
+            worker = OcrWorker(ocr_max_width=self.engine.ocr_max_width)
+            log.info("Text reader running in a low-priority background process")
+            return worker
+        except Exception:
+            log.exception("Text reader process didn't start; reading text in-process instead")
+            return None
+
     def _text_loop(self):
-        """Reads on-screen text in its own thread. OCR takes a second or more, and
-        running it here means the image checks never have to wait for it."""
-        with self._mss.MSS() as sct:
-            while not self._stop_event.is_set():
-                loop_start = time.time()
-                interval = max(1.0, self.scan_interval_sec * self.ocr_every_n_ticks)
-                try:
-                    if not self._paused.is_set() and not self._is_protected_hwnd(foreground_hwnd()):
-                        for img, mon, label in self._capture(sct):
-                            hits = self.engine.locate_banned_text(img)
-                            if hits:
-                                shown = ", ".join(sorted({redact(t) for t, _ in hits}))
-                                # Act on the window under the word, not the screen centre.
-                                located = [pt for _, pt in hits if pt is not None]
-                                point = (
-                                    (mon["left"] + located[0][0], mon["top"] + located[0][1])
-                                    if located else None
-                                )
-                                self._respond(f"Text {shown} {label}".strip(), point, 0.0, True, img)
-                                break
-                except Exception:
-                    log.exception("Text check failed; trying again")
-                self._stop_event.wait(max(0.1, interval - (time.time() - loop_start)))
+        """Checks on-screen text every second or so, separately from the image checks."""
+        worker = self._start_text_reader()
+        try:
+            with self._mss.MSS() as sct:
+                while not self._stop_event.is_set():
+                    loop_start = time.time()
+                    interval = max(1.0, self.scan_interval_sec * self.ocr_every_n_ticks)
+                    try:
+                        if not self._paused.is_set() and not self._is_protected_hwnd(foreground_hwnd()):
+                            mons = self._monitors(sct)
+                            if worker is not None and worker.alive:
+                                all_hits = worker.scan([m for m, _ in mons])
+                            else:
+                                all_hits = [self.engine.locate_banned_text(img)
+                                            for img, _, _ in self._capture(sct)]
+                            for (mon, label), hits in zip(mons, all_hits):
+                                if hits:
+                                    shown = ", ".join(sorted({redact(t) for t, _ in hits}))
+                                    # Act on the window under the word, not the screen centre.
+                                    located = [pt for _, pt in hits if pt is not None]
+                                    point = (
+                                        (mon["left"] + located[0][0], mon["top"] + located[0][1])
+                                        if located else None
+                                    )
+                                    self._respond(f"Text {shown} {label}".strip(), point, 0.0, True, None)
+                                    break
+                    except Exception:
+                        log.exception("Text check failed; trying again")
+                    self._stop_event.wait(max(0.1, interval - (time.time() - loop_start)))
+        finally:
+            if worker is not None:
+                worker.close()
 
     def start(self):
         log.info("Screen guard active.")

@@ -304,21 +304,30 @@ def _measure_speed(log) -> None:
     w = LocalScreenWatcher(show_toasts=False)
     busy = threading.Event()
 
-    def keep_ocr_busy():
-        from PIL import ImageGrab
+    from ocr_worker import OcrWorker
+
+    worker = OcrWorker(ocr_max_width=w.engine.ocr_max_width)
+    with w._mss.MSS() as sct:
+        monitors = [m for m, _ in w._monitors(sct)]
+    t0 = time.perf_counter()
+    worker.scan(monitors)
+    log.info("SPEED one text read (background process): %.2f s", time.perf_counter() - t0)
+
+    def keep_ocr_busy():  # the real setup: text reader busy in its low-priority process
         while not busy.is_set():
-            w.engine.locate_banned_text(ImageGrab.grab())
+            worker.scan(monitors)
 
     with w._mss.MSS() as sct:
         mon = sct.monitors[1]
     log.info("SPEED screen %sx%s, %d CPU threads", mon["width"], mon["height"], os.cpu_count() or 0)
-    alone = w.measure_scan_seconds(6)
+    alone = w.measure_scan_seconds(10)
     t = threading.Thread(target=keep_ocr_busy, daemon=True)
     t.start()
     time.sleep(1.0)
-    with_ocr = w.measure_scan_seconds(6)
+    with_ocr = w.measure_scan_seconds(12)
     busy.set()
-    t.join(timeout=30)
+    t.join(timeout=60)
+    worker.close()
 
     rechecks = []
     with w._mss.MSS() as sct:
@@ -378,4 +387,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()  # the text reader's process starts this exe again
     sys.exit(main())

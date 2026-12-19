@@ -37,7 +37,7 @@ for dist in ("gdown", "keras", "opennsfw2", "easyocr", "torch", "torchvision", "
         datas += copy_metadata(dist)
     except Exception:
         pass
-hiddenimports += ["brand_icons", "pystray._win32", "PIL._tkinter_finder", "winreg"]
+hiddenimports += ["brand_icons", "ocr_worker", "settings_window", "app_settings", "pystray._win32", "PIL._tkinter_finder", "winreg"]
 
 # Model files fetched by windows\fetch_models.py (optional: without them the app
 # downloads the models on first start instead).
