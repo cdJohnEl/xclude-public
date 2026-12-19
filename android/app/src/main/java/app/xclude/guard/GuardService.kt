@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
@@ -65,6 +66,8 @@ class GuardService : AccessibilityService() {
     private var lastTamperAt = 0L
     private var lastThumb: IntArray? = null
     private var lastScore = 0f
+    private var lastModelUseAt = 0L
+    private var modelLoads = 0
     @Volatile private var running = false
 
     private val c get() = Store.controller
@@ -75,6 +78,8 @@ class GuardService : AccessibilityService() {
         Diag.init(this)
         val upSec = (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()) / 1000
         Diag.log("guard started (app process up ${upSec}s)")
+        keepInForeground()
+        Notify.cancelStopped(this)
         instance = this
         startedAt = System.currentTimeMillis()
         running = true
@@ -88,8 +93,26 @@ class GuardService : AccessibilityService() {
         Store.notifyChanged()
     }
 
+    /** A quiet ongoing notification: phones that close background apps mostly spare foreground ones. */
+    private fun keepInForeground() {
+        try {
+            val n = Notify.guardOn(this)
+            if (Build.VERSION.SDK_INT >= 34) startForeground(Notify.ON_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(Notify.ON_ID, n)
+            Diag.log("kept in the foreground")
+        } catch (e: Throwable) {
+            Diag.log("couldn't keep in the foreground: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        Diag.log("Android unbound the guard")
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         Diag.log("guard stopped (switched off, or Android closed it)")
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (e: Throwable) {}
         running = false
         instance = null
         main.removeCallbacksAndMessages(null)
@@ -134,7 +157,7 @@ class GuardService : AccessibilityService() {
             try {
                 val t = c.tick()
                 for (kind in t.newlyReady) Notify.requestReady(this@GuardService, kind)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.w(TAG, "tick failed", e)
             }
             main.postDelayed(this, 20_000)
@@ -156,17 +179,19 @@ class GuardService : AccessibilityService() {
 
         val text = collectText(root)
         if (needTamper && isTamperScreen(pkg, text)) {
-            main.post { stepAwayFromSettings() }
+            main.post { try { stepAwayFromSettings() } catch (e: Throwable) { Diag.log("step-away failed: ${e.javaClass.simpleName}") } }
             return
         }
         if (needWords && Keywords.find(text).isNotEmpty()) {
-            main.post { act(pkg, byText = true) }
+            main.post { try { act(pkg, byText = true) } catch (e: Throwable) { Diag.log("step-in failed: ${e.javaClass.simpleName}: ${e.message}") } }
             // Back may only have closed the keyboard or a menu: look again, then go Home.
             wordsHandler.postDelayed({
-                val again = try { rootInActiveWindow } catch (e: Exception) { null }
-                if (again?.packageName?.toString() == pkg && Keywords.find(collectText(again)).isNotEmpty()) {
-                    performGlobalAction(GLOBAL_ACTION_HOME)
-                }
+                try {
+                    val again = rootInActiveWindow
+                    if (again?.packageName?.toString() == pkg && Keywords.find(collectText(again)).isNotEmpty()) {
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    }
+                } catch (e: Throwable) { Diag.log("second look failed: ${e.javaClass.simpleName}") }
             }, 700)
         }
     }
@@ -231,6 +256,10 @@ class GuardService : AccessibilityService() {
             val interval = c.settings.scanIntervalMs.toLong()
             if (!shouldScanImages()) {
                 strikes = 0
+                // Screen off or paused: let the model go, so the app is small while the phone sleeps.
+                if (model != null && SystemClock.elapsedRealtime() - lastModelUseAt > 60_000) {
+                    model?.close(); model = null
+                }
                 workerHandler.postDelayed(this, maxOf(interval, 1500))
                 return
             }
@@ -278,9 +307,14 @@ class GuardService : AccessibilityService() {
     @RequiresApi(Build.VERSION_CODES.R)
     private fun handleScreenshot(result: ScreenshotResult) {
         val hw = result.hardwareBuffer
+        var wrapped: Bitmap? = null
         val full = try {
-            Bitmap.wrapHardwareBuffer(hw, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+            wrapped = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+            wrapped?.copy(Bitmap.Config.ARGB_8888, false)
         } finally {
+            // Free the screen buffer now rather than whenever Java gets round to it: a few of
+            // these a second add up to a lot of graphics memory on a small phone.
+            wrapped?.recycle()
             hw.close()
         }
         full ?: return
@@ -295,7 +329,11 @@ class GuardService : AccessibilityService() {
         if (unchanged && lastScore < 0.45f) { small.recycle(); return }
 
         val m = model ?: try {
-            NsfwModel(this).also { model = it; Diag.log("image model loaded") }
+            NsfwModel(this).also {
+                model = it
+                modelLoads++
+                if (modelLoads == 1 || modelLoads % 50 == 0) Diag.log("image model loaded (x$modelLoads)")
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "model failed to load", e); Diag.log("image model failed to load: ${e.message}")
             modelFailed = true; small.recycle(); return
@@ -303,6 +341,7 @@ class GuardService : AccessibilityService() {
         // The whole screen and one half each time (the halves take turns), so a small
         // picture on a busy page is still seen. Anything a little suspicious gets all three.
         val t0 = SystemClock.elapsedRealtime()
+        lastModelUseAt = t0
         val (top, bottom) = halves(small)
         halfToggle = !halfToggle
         val fullScore = m.score(small)
@@ -325,8 +364,10 @@ class GuardService : AccessibilityService() {
             strikes = 0
             lastThumb = null
             main.post {
-                val pkg = try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null } ?: ""
-                if (!isProtected(pkg)) act(pkg, byText = false)
+                try {
+                    val pkg = try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null } ?: ""
+                    if (!isProtected(pkg)) act(pkg, byText = false)
+                } catch (e: Throwable) { Diag.log("step-in failed: ${e.javaClass.simpleName}: ${e.message}") }
             }
         }
     }

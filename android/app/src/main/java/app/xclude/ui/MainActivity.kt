@@ -266,7 +266,7 @@ private fun Home(go: (Screen) -> Unit) {
                 GuardService.isStuck(ctx) -> {
                     Text("Xclude is switched on, but it isn't running", style = MaterialTheme.typography.titleLarge, color = Coral)
                     Spacer(Modifier.height(6.dp))
-                    MutedText("Your phone stopped it in the background, so it isn't checking anything right now. Switch Xclude off and back on in Accessibility to start it again. The card below helps stop this happening again.")
+                    MutedText("Your phone stopped it in the background, so it isn't checking anything right now. To start it again, switch Xclude off and back on in Accessibility (restarting the phone works too). The card below helps stop this happening again.")
                     Spacer(Modifier.height(14.dp))
                     Button(onClick = { ctx.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Open Accessibility settings")

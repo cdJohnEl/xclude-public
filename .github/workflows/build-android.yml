@@ -129,7 +129,9 @@ jobs:
             cd android && gradle connectedDebugAndroidTest --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true && echo ok > ../tests-passed || adb logcat -d | grep -E "Xclude|AndroidRuntime" | tail -80
             adb logcat -d | grep -E "XcludeTest" | tail -20
             mkdir -p screens && adb pull /sdcard/Android/data/app.xclude/files/screens screens || true
+            sh android/tools/kill-check.sh
             test -f tests-passed
+            test -f kill-passed
       - name: Save screenshots of the screens (pre-release, this repo is private)
         if: always() && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
