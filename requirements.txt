@@ -1,0 +1,10 @@
+# Engine + Streamlit app (works on Windows, macOS, Linux and Streamlit Community Cloud)
+opennsfw2>=0.19
+keras>=3.0
+torch>=2.2
+torchvision>=0.17
+easyocr>=1.7
+opencv-python>=4.8
+numpy>=1.26
+pillow>=10.1
+streamlit>=1.46

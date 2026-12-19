@@ -1,0 +1,5 @@
+# Extra packages for the Windows screen guard (screen_watcher.py)
+-r requirements.txt
+mss>=10.2
+winotify>=1.1
+pystray>=0.19.5

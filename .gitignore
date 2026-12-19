@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+flagged_captures/
+build/
+dist/
+.venv-build/
+windows/models/
+windows/Output/
+windows/nsfw_ban.ico

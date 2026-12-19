@@ -1,0 +1,520 @@
+"""Universal Screen Guard (Windows only).
+
+Scans every monitor a few times a second. When explicit imagery or banned
+text is found it acts on the window that shows it:
+
+* browser  -> closes the active tab with Ctrl+W, but only once that browser is
+              the focused window; if it can't be focused it is minimised instead
+              (Ctrl+W is never sent to some other app that happens to have focus)
+* any app  -> asks the window to close (WM_CLOSE), so the app can still offer
+              to save work; a force-kill is used only when allow_force_kill is on,
+              the image score is very high, and the window ignored the close
+* text hit -> handled like the above, but never force-killed
+
+Programs in SYSTEM_PROTECTED_EXES are never touched, and windows of
+PROTECTED_APP_EXES (your terminal, editor, Task Manager) are never scanned.
+"""
+import os
+import sys
+import warnings
+
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+warnings.filterwarnings("ignore", category=UserWarning)
+
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Iterable, List, Optional, Sequence, Tuple
+
+from PIL import Image
+
+IS_WINDOWS = sys.platform == "win32"
+
+log = logging.getLogger("nsfw_ban")
+
+# The packaged app's own exe (e.g. NSFWBan.exe) must never be closed by the guard,
+# or it would shut its own Settings window.
+OWN_EXE = os.path.basename(sys.executable).lower() if getattr(sys, "frozen", False) else ""
+
+if IS_WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    # Correct 64-bit signatures (HWND / HANDLE are pointer-sized).
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    ]
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+WM_CLOSE = 0x0010
+GA_ROOT = 2
+SW_MINIMIZE = 6
+VK_CONTROL = 0x11
+VK_W = 0x57
+KEYEVENTF_KEYUP = 0x0002
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_TERMINATE = 0x0001
+
+BROWSER_EXES = {
+    "brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
+    "vivaldi.exe", "arc.exe", "librewolf.exe", "waterfox.exe", "yandex.exe",
+}
+
+# Never closed or killed: Windows itself would break, or many apps would die at once.
+SYSTEM_PROTECTED_EXES = {
+    "explorer.exe", "dwm.exe", "csrss.exe", "winlogon.exe", "services.exe", "lsass.exe",
+    "svchost.exe", "smss.exe", "wininit.exe", "fontdrvhost.exe", "sihost.exe",
+    "ctfmon.exe", "conhost.exe", "openconsole.exe", "runtimebroker.exe",
+    "applicationframehost.exe",  # hosts every Store app window
+    "shellexperiencehost.exe", "startmenuexperiencehost.exe", "searchhost.exe",
+    "searchapp.exe", "textinputhost.exe", "lockapp.exe", "logonui.exe",
+    "taskmgr.exe", "python.exe", "pythonw.exe", "py.exe", "nsfwban.exe",
+}
+
+# Never scanned while they are the focused window (matched by program, not by
+# title, so a web page can't skip the scan just by having "PowerShell" in its title).
+PROTECTED_APP_EXES = {
+    "code.exe", "windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe",
+    "taskmgr.exe", "antigravity.exe", "python.exe", "pythonw.exe", "nsfwban.exe",
+}
+
+# Region names whose "hit point" is the whole screen; those act on the focused window.
+WHOLE_SCREEN_REGIONS = {"Full Screen", "Center Focus"}
+
+
+@dataclass
+class Region:
+    name: str
+    image: Image.Image
+    hit_point: Optional[Tuple[int, int]]  # None = act on the foreground window
+
+
+def redact(word: str) -> str:
+    """'porn' -> 'p***'. Used in logs and toasts so the guard's own output can't
+    be read back by OCR and trigger it again."""
+    word = word.strip()
+    if len(word) <= 1:
+        return "*"
+    return word[0] + "*" * (len(word) - 1)
+
+
+def build_grid(
+    full_img: Image.Image, monitor: dict, monitor_label: str = ""
+) -> List[Region]:
+    """Full frame + centre strip + a 3x3 grid, each with the screen point it covers."""
+    w, h = full_img.size
+    left, top = monitor["left"], monitor["top"]
+    prefix = f"{monitor_label} " if monitor_label else ""
+
+    regions = [
+        Region(f"{prefix}Full Screen", full_img, None),
+        Region(f"{prefix}Center Focus", full_img.crop((w // 4, 0, (3 * w) // 4, h)), None),
+    ]
+    step_w, step_h = w // 3, h // 3
+    for row in range(3):
+        for col in range(3):
+            x1, y1 = col * step_w, row * step_h
+            x2, y2 = (col + 1) * step_w, (row + 1) * step_h
+            regions.append(Region(
+                f"{prefix}Zone[{row},{col}]",
+                full_img.crop((x1, y1, x2, y2)),
+                (left + (x1 + x2) // 2, top + (y1 + y2) // 2),
+            ))
+    return regions
+
+
+def choose_action(
+    exe_lower: str,
+    is_browser_focused: bool,
+    smart_browser_tabs: bool,
+    is_own_process: bool = False,
+) -> str:
+    """Pure decision used by the guard (and the tests). Returns one of:
+    'skip', 'ctrl_w', 'focus_then_ctrl_w', 'close'."""
+    if is_own_process:
+        return "skip"
+    if not exe_lower or exe_lower in SYSTEM_PROTECTED_EXES or exe_lower in PROTECTED_APP_EXES:
+        return "skip"
+    if smart_browser_tabs and exe_lower in BROWSER_EXES:
+        return "ctrl_w" if is_browser_focused else "focus_then_ctrl_w"
+    return "close"
+
+
+# ----------------------------- Win32 helpers -----------------------------
+
+def send_ctrl_w():
+    user32.keybd_event(VK_CONTROL, 0, 0, 0)
+    user32.keybd_event(VK_W, 0, 0, 0)
+    time.sleep(0.05)
+    user32.keybd_event(VK_W, 0, KEYEVENTF_KEYUP, 0)
+    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+
+
+def root_window(hwnd) -> int:
+    if not hwnd:
+        return 0
+    return user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+
+
+def hwnd_at_point(x: int, y: int) -> int:
+    return root_window(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))))
+
+
+def foreground_hwnd() -> int:
+    return root_window(user32.GetForegroundWindow())
+
+
+def window_title(hwnd) -> str:
+    if not hwnd:
+        return ""
+    length = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value
+
+
+def pid_and_exe(hwnd) -> Tuple[int, str]:
+    """Process id and exe name for a window, without spawning tasklist."""
+    if not hwnd:
+        return 0, ""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return 0, ""
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not handle:
+        return pid.value, ""
+    try:
+        size = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return pid.value, os.path.basename(buf.value)
+        return pid.value, ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def terminate_pid(pid: int) -> bool:
+    """Kills one process (not its whole tree)."""
+    if not pid or pid == os.getpid():
+        return False
+    handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
+    if not handle:
+        return False
+    try:
+        return bool(kernel32.TerminateProcess(handle, 1))
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+# ------------------------------- the guard -------------------------------
+
+class LocalScreenWatcher:
+    def __init__(
+        self,
+        visual_threshold: float = 0.85,
+        instant_threshold: float = 0.93,
+        required_strikes: int = 2,
+        scan_interval_sec: float = 0.4,
+        ocr_every_n_ticks: int = 4,
+        smart_browser_tabs: bool = True,
+        allow_force_kill: bool = False,
+        protected_exes: Optional[Iterable[str]] = None,
+        protected_titles: Optional[Sequence[str]] = None,
+        all_monitors: bool = True,
+        save_evidence: bool = False,
+        evidence_dir: str = "flagged_captures",
+        show_toasts: bool = True,
+        on_alert=None,
+    ):
+        if not IS_WINDOWS:
+            raise RuntimeError("The screen guard uses the Windows API and only runs on Windows.")
+
+        import mss  # Windows-side imports kept here so the module imports anywhere
+        import opennsfw2 as n2
+        from moderator import ContentModerationEngine
+
+        self._mss = mss
+        self._n2 = n2
+        # Screen text is small, so OCR runs at up to 1920 px wide (not 640).
+        self.engine = ContentModerationEngine(visual_threshold=visual_threshold, ocr_max_width=1920)
+        self.visual_threshold = visual_threshold
+        self.instant_threshold = instant_threshold
+        self.required_strikes = required_strikes
+        self.scan_interval_sec = scan_interval_sec
+        self.ocr_every_n_ticks = max(1, ocr_every_n_ticks)
+        self.smart_browser_tabs = smart_browser_tabs
+        self.allow_force_kill = allow_force_kill
+        self.protected_exes = {e.lower() for e in (protected_exes or PROTECTED_APP_EXES)}
+        if OWN_EXE:
+            self.protected_exes.add(OWN_EXE)
+        # Exact window titles to skip (e.g. the Streamlit tester tab). Exact match only,
+        # so a page can't hide by merely containing one of these words.
+        self.protected_titles = {t.lower() for t in (protected_titles or [])}
+        self.all_monitors = all_monitors
+        self.save_evidence = save_evidence
+        self.evidence_dir = evidence_dir
+        self.show_toasts = show_toasts
+        self.on_alert = on_alert  # optional callback(reason, result), used by the tray app
+
+        self._stop_event = threading.Event()
+        self._paused = threading.Event()
+        self.last_alert_time = 0.0
+        self.cooldown_sec = 2.0
+        self.consecutive_hits = 0
+
+        if self.save_evidence:
+            os.makedirs(self.evidence_dir, exist_ok=True)
+
+    # ---- control (safe to call from another thread) ----
+
+    def stop(self):
+        self._stop_event.set()
+
+    def pause(self):
+        self._paused.set()
+        self.consecutive_hits = 0
+
+    def resume(self):
+        self._paused.clear()
+
+    @property
+    def paused(self) -> bool:
+        return self._paused.is_set()
+
+    def update_settings(self, **settings):
+        """Changes settings while running, without reloading the models."""
+        for key in ("visual_threshold", "instant_threshold", "required_strikes",
+                    "scan_interval_sec", "smart_browser_tabs", "allow_force_kill",
+                    "all_monitors", "show_toasts", "save_evidence", "evidence_dir"):
+            if key in settings:
+                setattr(self, key, settings[key])
+        if "ocr_every_n_ticks" in settings:
+            self.ocr_every_n_ticks = max(1, int(settings["ocr_every_n_ticks"]))
+        if "extra_protected_exes" in settings:
+            self.protected_exes = (
+                {e.lower() for e in PROTECTED_APP_EXES}
+                | {e.strip().lower() for e in settings["extra_protected_exes"] if e.strip()}
+                | ({OWN_EXE} if OWN_EXE else set())
+            )
+        self.engine.visual_threshold = self.visual_threshold
+        if self.save_evidence:
+            os.makedirs(self.evidence_dir, exist_ok=True)
+        self.consecutive_hits = 0
+
+    # ---- helpers ----
+
+    def _is_protected_hwnd(self, hwnd) -> bool:
+        pid, exe = pid_and_exe(hwnd)
+        if pid == os.getpid() or exe.lower() in self.protected_exes:
+            return True
+        title = window_title(hwnd).strip().lower()
+        # Browsers append " - Google Chrome" etc., so compare the part before that.
+        return any(title == t or title.startswith(t + " - ") for t in self.protected_titles)
+
+    def _capture(self, sct) -> List[Tuple[Image.Image, dict, str]]:
+        monitors = sct.monitors[1:] if self.all_monitors else sct.monitors[1:2]
+        shots = []
+        for i, mon in enumerate(monitors, start=1):
+            raw = sct.grab(mon)
+            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+            shots.append((img, mon, f"Mon{i}" if len(monitors) > 1 else ""))
+        return shots
+
+    def _wait_closed(self, hwnd, timeout: float = 1.5) -> bool:
+        end = time.time() + timeout
+        while time.time() < end:
+            if not user32.IsWindow(hwnd):
+                return True
+            time.sleep(0.1)
+        return not user32.IsWindow(hwnd)
+
+    def _enforce(self, hit_point: Optional[Tuple[int, int]], score: float, from_text: bool) -> str:
+        fg = foreground_hwnd()
+        target = hwnd_at_point(*hit_point) if hit_point else fg
+        target = target or fg
+        pid, exe = pid_and_exe(target)
+        exe_lower = exe.lower()
+
+        # If the zone landed on the desktop or taskbar (explorer.exe), fall back
+        # to the focused window, which is what the user is looking at.
+        if (not exe_lower or exe_lower == "explorer.exe") and fg and fg != target:
+            target, (pid, exe) = fg, pid_and_exe(fg)
+            exe_lower = exe.lower()
+
+        if self._is_protected_hwnd(target):
+            return f"Skipped ({exe or 'protected window'})"
+
+        action = choose_action(exe_lower, target == fg, self.smart_browser_tabs,
+                               is_own_process=(pid == os.getpid()))
+        if action == "skip":
+            return f"Skipped protected process ({exe or 'unknown'})"
+
+        if action == "focus_then_ctrl_w":
+            user32.SetForegroundWindow(target)
+            time.sleep(0.15)
+            if foreground_hwnd() != target:
+                # Windows refused to focus it: hide it rather than send Ctrl+W elsewhere.
+                user32.ShowWindow(target, SW_MINIMIZE)
+                return f"Minimised browser ({exe})"
+            action = "ctrl_w"
+
+        if action == "ctrl_w":
+            if foreground_hwnd() != target:  # final safety check right before the keypress
+                user32.ShowWindow(target, SW_MINIMIZE)
+                return f"Minimised browser ({exe})"
+            send_ctrl_w()
+            return f"Closed active browser tab ({exe})"
+
+        # action == "close": polite close first, so the app can ask to save work.
+        user32.PostMessageW(target, WM_CLOSE, 0, 0)
+        if self._wait_closed(target):
+            return f"Closed window ({exe})"
+
+        if self.allow_force_kill and not from_text and score >= self.instant_threshold:
+            if terminate_pid(pid):
+                return f"Force-closed app ({exe})"
+        user32.ShowWindow(target, SW_MINIMIZE)
+        return f"Minimised window ({exe})"
+
+    def _respond(self, reason: str, hit_point, score: float, from_text: bool, img: Image.Image):
+        now = time.time()
+        if now - self.last_alert_time < self.cooldown_sec:
+            return
+        self.last_alert_time = now
+        self.consecutive_hits = 0
+
+        result = self._enforce(hit_point, score, from_text)
+        log.warning("ALERT | %s | Action: %s", reason, result)
+        if self.on_alert:
+            try:
+                self.on_alert(reason, result)
+            except Exception:
+                log.exception("on_alert callback failed")
+
+        if self.save_evidence:
+            img.save(os.path.join(self.evidence_dir, datetime.now().strftime("flag_%Y%m%d_%H%M%S.jpg")))
+
+        if self.show_toasts:
+            try:
+                from winotify import Notification, audio
+
+                toast = Notification(
+                    app_id="NSFW Ban", title="Content blocked", msg=result, duration="short"
+                )
+                toast.set_audio(audio.Default, loop=False)
+                toast.show()
+            except Exception:
+                pass
+
+    # ---- main loop ----
+
+    def start(self):
+        log.info("Screen guard active.")
+        log.info(
+            f"Threshold {self.visual_threshold:.0%} (instant {self.instant_threshold:.0%}) | "
+            f"strikes {self.required_strikes} | monitors: {'all' if self.all_monitors else 'primary'} | "
+            f"force-kill: {'on' if self.allow_force_kill else 'off'}"
+        )
+        log.info("Not scanned while focused: %s", ", ".join(sorted(self.protected_exes)))
+
+        tick = 0
+        with self._mss.MSS() as sct:
+            try:
+                while not self._stop_event.is_set():
+                    loop_start = time.time()
+
+                    if self._paused.is_set():
+                        self._stop_event.wait(0.5)
+                        continue
+
+                    if self._is_protected_hwnd(foreground_hwnd()):
+                        self.consecutive_hits = 0
+                        self._stop_event.wait(self.scan_interval_sec)
+                        continue
+
+                    shots = self._capture(sct)
+                    regions: List[Region] = []
+                    for img, mon, label in shots:
+                        regions.extend(build_grid(img, mon, label))
+
+                    scores = self._n2.predict_images([r.image for r in regions], batch_size=len(regions))
+                    best = max(range(len(scores)), key=lambda i: float(scores[i]))
+                    best_score = float(scores[best])
+                    region = regions[best]
+                    evidence = shots[0][0]
+
+                    triggered = False
+                    if best_score >= self.instant_threshold:
+                        self._respond(f"Visual {best_score:.1%} ({region.name})",
+                                      region.hit_point, best_score, False, evidence)
+                        triggered = True
+                    elif best_score >= self.visual_threshold:
+                        self.consecutive_hits += 1
+                        if self.consecutive_hits >= self.required_strikes:
+                            self._respond(f"Visual {best_score:.1%} ({region.name}, {self.consecutive_hits}x)",
+                                          region.hit_point, best_score, False, evidence)
+                            triggered = True
+                    else:
+                        self.consecutive_hits = 0
+
+                    if not triggered and tick % self.ocr_every_n_ticks == 0:
+                        for img, mon, label in shots:
+                            hits = self.engine.locate_banned_text(img)
+                            if hits:
+                                shown = ", ".join(sorted({redact(t) for t, _ in hits}))
+                                # Act on the window under the word, not the screen centre.
+                                located = [pt for _, pt in hits if pt is not None]
+                                point = (
+                                    (mon["left"] + located[0][0], mon["top"] + located[0][1])
+                                    if located else None
+                                )
+                                self._respond(f"Text {shown} {label}".strip(), point, 0.0, True, img)
+                                break
+
+                    tick += 1
+                    self._stop_event.wait(max(0.05, self.scan_interval_sec - (time.time() - loop_start)))
+            except KeyboardInterrupt:
+                pass
+        log.info("Screen guard stopped.")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S")
+    print("Press Ctrl+C here to stop. (The installed app runs from the tray instead.)")
+    LocalScreenWatcher(
+        visual_threshold=0.85,
+        instant_threshold=0.93,
+        required_strikes=2,
+        scan_interval_sec=0.4,
+        ocr_every_n_ticks=4,
+        smart_browser_tabs=True,
+        allow_force_kill=False,
+        protected_titles=["AI 18+ Content Moderation Shield"],
+        save_evidence=False,
+    ).start()

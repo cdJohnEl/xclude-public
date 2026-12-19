@@ -1,0 +1,36 @@
+"""The guard's decision logic, testable on any OS (the Win32 calls are not)."""
+from PIL import Image
+
+from moderator import find_banned_terms
+from screen_watcher import build_grid, choose_action, redact
+
+
+def test_ctrl_w_only_when_browser_is_focused():
+    assert choose_action("chrome.exe", True, True) == "ctrl_w"
+    assert choose_action("chrome.exe", False, True) == "focus_then_ctrl_w"
+
+
+def test_non_browser_gets_polite_close():
+    assert choose_action("winword.exe", True, True) == "close"
+    assert choose_action("chrome.exe", True, False) == "close"
+
+
+def test_protected_programs_are_never_touched():
+    for exe in ["explorer.exe", "applicationframehost.exe", "pythonw.exe", "sihost.exe",
+                "searchhost.exe", "code.exe", "windowsterminal.exe", ""]:
+        assert choose_action(exe, True, True) == "skip", exe
+
+
+def test_redacted_text_cannot_retrigger_the_guard():
+    terms = ["pornhub", "nudes", "free sex", "onlyfans"]
+    toast = "Text " + ", ".join(redact(t) for t in terms)
+    assert find_banned_terms(toast) == []
+
+
+def test_grid_covers_monitor_with_offsets():
+    img = Image.new("RGB", (1920, 1080))
+    regions = build_grid(img, {"left": -1920, "top": 0}, "Mon2")
+    assert len(regions) == 11
+    assert regions[0].hit_point is None            # full screen -> focused window
+    assert regions[2].hit_point == (-1920 + 320, 180)  # top-left zone centre on a left-hand monitor
+    assert all(r.name.startswith("Mon2 ") for r in regions)
