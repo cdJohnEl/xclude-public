@@ -1,19 +1,19 @@
-; Inno Setup script for NSFW Ban.  Build after PyInstaller:
+; Inno Setup script for Shieldly.  Build after PyInstaller:
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" windows\installer.iss
-; Output: windows\Output\NSFWBan-Setup-<version>.exe
+; Output: windows\Output\Shieldly-Setup-<version>.exe
 ; Installs for the current user only, so no administrator rights are needed.
 
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
 #endif
-#define MyAppName "NSFW Ban"
-#define MyAppExe "NSFWBan.exe"
+#define MyAppName "Shieldly"
+#define MyAppExe "Shieldly.exe"
 
 [Setup]
 AppId={{6F1C2A7E-4B9D-4E0A-9C61-2D7B5E3A8F10}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppPublisher=NSFW Ban
+AppPublisher=Shieldly
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -22,14 +22,14 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
-OutputBaseFilename=NSFWBan-Setup-{#MyAppVersion}
-SetupIconFile=nsfw_ban.ico
+OutputBaseFilename=Shieldly-Setup-{#MyAppVersion}
+SetupIconFile=shieldly.ico
 UninstallDisplayIcon={app}\{#MyAppExe}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ; Asks the user to close a running copy before installing over it or uninstalling.
-AppMutex=NSFWBan.SingleInstance
+AppMutex=Shieldly.SingleInstance
 CloseApplications=yes
 
 [Languages]
@@ -40,7 +40,7 @@ Name: "startup"; Description: "Start {#MyAppName} when I sign in to Windows"; Gr
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\NSFWBan\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\Shieldly\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
@@ -58,7 +58,7 @@ Filename: "{app}\{#MyAppExe}"; Description: "Start {#MyAppName} now"; Flags: now
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#MyAppExe} /F"; Flags: runhidden; RunOnceId: "StopApp"
 
 [UninstallDelete]
-; Log and saved captures. Settings in %APPDATA%\NSFW Ban are kept for a reinstall.
+; Log and saved captures. Settings in %APPDATA%\Shieldly are kept for a reinstall.
 Type: filesandordirs; Name: "{localappdata}\{#MyAppName}"
 
 [Code]

@@ -1,11 +1,11 @@
-"""NSFW Ban for Windows: the screen guard as a system-tray app.
+"""Shieldly for Windows: the screen guard as a system-tray app.
 
 Tray menu: Pause / Resume, Settings..., Start with Windows, Open log, Quit.
 The guard runs in a background thread; the Settings window (tkinter) runs on the
 main thread; the tray icon (pystray) runs its own thread.
 
-Run from source:  pythonw nsfw_ban_app.py
-Packaged:         NSFWBan.exe  (see windows/BUILD_WINDOWS.md)
+Run from source:  pythonw shieldly_app.py
+Packaged:         Shieldly.exe  (see windows/BUILD_WINDOWS.md)
 """
 import logging
 import logging.handlers
@@ -15,8 +15,8 @@ import subprocess
 import sys
 import threading
 
-APP_TITLE = "NSFW Ban"
-MUTEX_NAME = "NSFWBan.SingleInstance"  # the installer checks this name too (AppMutex)
+APP_TITLE = "Shieldly"
+MUTEX_NAME = "Shieldly.SingleInstance"  # the installer checks this name too (AppMutex)
 
 
 # ------------------------------- early setup -------------------------------
@@ -57,7 +57,7 @@ def _setup_logging() -> logging.Logger:
         stream = open(os.path.join(data_dir(), "console.log"), "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or stream
         sys.stderr = sys.stderr or stream
-    return logging.getLogger("nsfw_ban")
+    return logging.getLogger("shieldly")
 
 
 def _already_running() -> bool:
@@ -101,7 +101,7 @@ class TrayApp:
 
         from app_settings import load_settings
 
-        self.log = logging.getLogger("nsfw_ban")
+        self.log = logging.getLogger("shieldly")
         self.background = background
         self.settings = load_settings()
         self.state = "loading"          # loading | on | paused | error
@@ -115,7 +115,7 @@ class TrayApp:
 
         import pystray
 
-        self.icon = pystray.Icon("nsfw_ban", make_icon_image("loading"), APP_TITLE + ": starting...",
+        self.icon = pystray.Icon("shieldly", make_icon_image("loading"), APP_TITLE + ": starting...",
                                  menu=self._menu(pystray))
 
     # ---- tray menu ----
@@ -200,12 +200,12 @@ class TrayApp:
             self.watcher.engine.score_images([Image.new("RGB", (224, 224))])
             self._set_state("on")
             if not self.background:
-                self.notify("NSFW Ban is on. Right-click the shield in the tray for options.")
+                self.notify("Shieldly is on. Right-click the shield in the tray for options.")
             self.watcher.start()
         except Exception as exc:
             self.log.exception("The guard stopped because of an error")
             self._set_state("error")
-            self.notify(f"NSFW Ban stopped: {exc}. Open the log from the tray menu.")
+            self.notify(f"Shieldly stopped: {exc}. Open the log from the tray menu.")
 
     # ---- settings window (tkinter thread only) ----
 
@@ -261,9 +261,9 @@ class TrayApp:
 
 
 def self_test() -> int:
-    """`NSFWBan.exe --self-test`: loads every part and both models, then exits.
+    """`Shieldly.exe --self-test`: loads every part and both models, then exits.
     Used by the build workflow to prove the packaged exe works. Result in the log."""
-    log = logging.getLogger("nsfw_ban")
+    log = logging.getLogger("shieldly")
     os.environ.setdefault("TORCHVISION_WARN_WHEN_EXTENSION_LOADING_FAILS", "1")
     logging.captureWarnings(True)
     try:
@@ -354,17 +354,17 @@ def main(argv=None):
         return self_test()
 
     if sys.platform != "win32":
-        print("NSFW Ban's screen guard only runs on Windows.")
+        print("Shieldly's screen guard only runs on Windows.")
         return 1
     if _already_running():
         import ctypes
 
         ctypes.windll.user32.MessageBoxW(
-            None, "NSFW Ban is already running. Look for the shield icon in the tray "
+            None, "Shieldly is already running. Look for the shield icon in the tray "
                   "(you may need to click the ^ arrow next to the clock).", APP_TITLE, 0x40)
         return 0
 
-    log.info("Starting NSFW Ban (%s)", "background" if "--background" in argv else "interactive")
+    log.info("Starting Shieldly (%s)", "background" if "--background" in argv else "interactive")
     TrayApp(background="--background" in argv).run()
     return 0
 

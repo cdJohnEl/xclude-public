@@ -1,12 +1,12 @@
-# NSFW Ban
+# Shieldly
 
-Two tools built on one moderation engine (`moderator.py`: OpenNSFW2 for images, EasyOCR for text):
+Tools built on one moderation engine (`moderator.py`: OpenNSFW2 for images, EasyOCR for text):
 
 | File | What it does | Runs on |
 |---|---|---|
 | `app.py` | Streamlit web page: upload an image or video, get Block / Review / Safe | Any OS, or Streamlit Community Cloud |
 | `screen_watcher.py` | Background guard that watches every monitor and closes explicit content | Windows only |
-| `nsfw_ban_app.py` | The guard as a tray app with Settings, Pause and Start with Windows; packaged as `NSFWBan-Setup.exe` | Windows only |
+| `shieldly_app.py` | The guard as a tray app with Settings, Pause and Start with Windows; packaged as `Shieldly-Setup.exe` | Windows only |
 
 **Windows installer:** see [windows/BUILD_WINDOWS.md](windows/BUILD_WINDOWS.md). GitHub Actions builds it for you on every push.
 
@@ -44,7 +44,7 @@ Stop it with Ctrl+C in that terminal. What it does when it finds something:
 * Every monitor is scanned. Editors, terminals and Task Manager are recognised by their program name (`code.exe`, `windowsterminal.exe` ...), not by window title.
 * Its own pop-ups and log lines show words redacted (`p******`), so they can't set it off again.
 
-Settings are at the bottom of `screen_watcher.py`. The tray app (`pythonw nsfw_ban_app.py`) has a Settings window instead.
+Settings are at the bottom of `screen_watcher.py`. The tray app (`pythonw shieldly_app.py`) has a Settings window instead.
 
 ## Tests
 

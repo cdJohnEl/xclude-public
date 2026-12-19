@@ -44,14 +44,14 @@ jobs:
         run: python windows/fetch_models.py
 
       - name: Build exe (PyInstaller)
-        run: pyinstaller windows/NSFWBan.spec --noconfirm --clean
+        run: pyinstaller windows/Shieldly.spec --noconfirm --clean
 
       - name: Self-test the packaged exe
         shell: pwsh
         run: |
-          $p = Start-Process dist\NSFWBan\NSFWBan.exe -ArgumentList "--self-test" -Wait -PassThru
-          Get-Content "$env:LOCALAPPDATA\NSFW Ban\nsfw_ban.log"
-          if (Test-Path "$env:LOCALAPPDATA\NSFW Ban\console.log") { Get-Content "$env:LOCALAPPDATA\NSFW Ban\console.log" -Tail 40 }
+          $p = Start-Process dist\Shieldly\Shieldly.exe -ArgumentList "--self-test" -Wait -PassThru
+          Get-Content "$env:LOCALAPPDATA\Shieldly\shieldly.log"
+          if (Test-Path "$env:LOCALAPPDATA\Shieldly\console.log") { Get-Content "$env:LOCALAPPDATA\Shieldly\console.log" -Tail 40 }
           if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
 
       - name: Version
@@ -70,7 +70,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NSFWBan-Setup-${{ steps.version.outputs.value }}
+          name: Shieldly-Setup-${{ steps.version.outputs.value }}
           path: windows/Output/*.exe
           retention-days: 30
 

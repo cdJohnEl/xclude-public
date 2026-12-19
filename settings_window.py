@@ -15,7 +15,7 @@ class SettingsWindow:
         self.on_close = on_close
 
         w = self.window = tk.Toplevel(root)
-        w.title("NSFW Ban Settings")
+        w.title("Shieldly Settings")
         w.resizable(False, False)
         w.protocol("WM_DELETE_WINDOW", self.close)
         w.attributes("-topmost", True)
@@ -86,7 +86,7 @@ class SettingsWindow:
 
         heading("Windows")
         self.startup_var = tk.BooleanVar(value=is_startup_enabled())
-        ttk.Checkbutton(frame, text="Start NSFW Ban when I sign in to Windows",
+        ttk.Checkbutton(frame, text="Start Shieldly when I sign in to Windows",
                         variable=self.startup_var).grid(row=row, column=0, columnspan=3, sticky="w")
         row += 1
 
@@ -138,12 +138,12 @@ class SettingsWindow:
         try:
             new = self._collect()
         except (TypeError, ValueError):
-            messagebox.showerror("NSFW Ban", "One of the numbers isn't valid.", parent=self.window)
+            messagebox.showerror("Shieldly", "One of the numbers isn't valid.", parent=self.window)
             return
         try:
             set_startup_enabled(self.startup_var.get())
         except OSError as exc:
-            messagebox.showwarning("NSFW Ban", f"Couldn't change start-up: {exc}", parent=self.window)
+            messagebox.showwarning("Shieldly", f"Couldn't change start-up: {exc}", parent=self.window)
         self.on_save(new)
         self.close()
 

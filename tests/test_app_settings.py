@@ -36,5 +36,5 @@ def test_out_of_range_values_are_clamped():
 
 
 def test_guard_never_acts_on_its_own_windows():
-    assert choose_action("nsfwban.exe", True, True) == "skip"
+    assert choose_action("shieldly.exe", True, True) == "skip"
     assert choose_action("winword.exe", True, True, is_own_process=True) == "skip"

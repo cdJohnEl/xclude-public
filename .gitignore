@@ -9,4 +9,4 @@ dist/
 .venv-build/
 windows/models/
 windows/Output/
-windows/nsfw_ban.ico
+windows/shieldly.ico

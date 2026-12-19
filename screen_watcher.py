@@ -33,9 +33,9 @@ from PIL import Image
 
 IS_WINDOWS = sys.platform == "win32"
 
-log = logging.getLogger("nsfw_ban")
+log = logging.getLogger("shieldly")
 
-# The packaged app's own exe (e.g. NSFWBan.exe) must never be closed by the guard,
+# The packaged app's own exe (e.g. Shieldly.exe) must never be closed by the guard,
 # or it would shut its own Settings window.
 OWN_EXE = os.path.basename(sys.executable).lower() if getattr(sys, "frozen", False) else ""
 
@@ -92,14 +92,14 @@ SYSTEM_PROTECTED_EXES = {
     "applicationframehost.exe",  # hosts every Store app window
     "shellexperiencehost.exe", "startmenuexperiencehost.exe", "searchhost.exe",
     "searchapp.exe", "textinputhost.exe", "lockapp.exe", "logonui.exe",
-    "taskmgr.exe", "python.exe", "pythonw.exe", "py.exe", "nsfwban.exe",
+    "taskmgr.exe", "python.exe", "pythonw.exe", "py.exe", "shieldly.exe",
 }
 
 # Never scanned while they are the focused window (matched by program, not by
 # title, so a web page can't skip the scan just by having "PowerShell" in its title).
 PROTECTED_APP_EXES = {
     "code.exe", "windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe",
-    "taskmgr.exe", "antigravity.exe", "python.exe", "pythonw.exe", "nsfwban.exe",
+    "taskmgr.exe", "antigravity.exe", "python.exe", "pythonw.exe", "shieldly.exe",
 }
 
 # Region names whose "hit point" is the whole screen; those act on the focused window.
@@ -429,7 +429,7 @@ class LocalScreenWatcher:
                 from winotify import Notification, audio
 
                 toast = Notification(
-                    app_id="NSFW Ban", title="Content blocked", msg=result, duration="short"
+                    app_id="Shieldly", title="Content blocked", msg=result, duration="short"
                 )
                 toast.set_audio(audio.Default, loop=False)
                 toast.show()

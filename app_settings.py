@@ -1,7 +1,7 @@
 """Settings, folders and the "Start with Windows" switch for the tray app.
 
-Settings live in %APPDATA%\\NSFW Ban\\settings.json; the log and saved captures
-in %LOCALAPPDATA%\\NSFW Ban. Everything here imports on any OS so it can be tested.
+Settings live in %APPDATA%\\Shieldly\\settings.json; the log and saved captures
+in %LOCALAPPDATA%\\Shieldly. Everything here imports on any OS so it can be tested.
 """
 import json
 import os
@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict, dataclass, field, fields
 from typing import List
 
-APP_NAME = "NSFW Ban"
+APP_NAME = "Shieldly"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = APP_NAME  # same value name the installer writes
 
@@ -32,7 +32,7 @@ def settings_path() -> str:
 
 
 def log_path() -> str:
-    return os.path.join(data_dir(), "nsfw_ban.log")
+    return os.path.join(data_dir(), "shieldly.log")
 
 
 @dataclass
@@ -99,7 +99,7 @@ def startup_command() -> str:
     exe = sys.executable
     if exe.lower().endswith("python.exe"):
         exe = exe[: -len("python.exe")] + "pythonw.exe"
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nsfw_ban_app.py")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shieldly_app.py")
     return f'"{exe}" "{script}" --background'
 
 

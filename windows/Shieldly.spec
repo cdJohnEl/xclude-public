@@ -1,6 +1,6 @@
-# PyInstaller spec for NSFW Ban.  Build from the project folder with:
-#   pyinstaller windows\NSFWBan.spec --noconfirm
-# Output: dist\NSFWBan\NSFWBan.exe  (a folder build; the installer packs the folder)
+# PyInstaller spec for Shieldly.  Build from the project folder with:
+#   pyinstaller windows\Shieldly.spec --noconfirm
+# Output: dist\Shieldly\Shieldly.exe  (a folder build; the installer packs the folder)
 import os
 
 # Keras must pick the PyTorch backend while PyInstaller inspects it too; otherwise
@@ -46,7 +46,7 @@ if os.path.isdir(models):
     datas.append((models, "models"))
 
 a = Analysis(
-    [os.path.join(ROOT, "nsfw_ban_app.py")],
+    [os.path.join(ROOT, "shieldly_app.py")],
     pathex=[ROOT],
     binaries=binaries,
     datas=datas,
@@ -63,10 +63,10 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="NSFWBan",
-    icon=os.path.join(WIN, "nsfw_ban.ico"),
+    name="Shieldly",
+    icon=os.path.join(WIN, "shieldly.ico"),
     version=os.path.join(WIN, "version_info.txt"),
     console=False,          # tray app: no console window
     upx=False,              # UPX breaks torch DLLs and upsets antivirus tools
 )
-coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="NSFWBan")
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Shieldly")
