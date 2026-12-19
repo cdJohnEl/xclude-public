@@ -31,8 +31,29 @@ def settings_path() -> str:
     return os.path.join(config_dir(), "settings.json")
 
 
+def state_path() -> str:
+    """Pending requests, pauses and passes (see commitment.py)."""
+    return os.path.join(config_dir(), "state.json")
+
+
 def log_path() -> str:
     return os.path.join(data_dir(), "xclude.log")
+
+
+WAIT_CHOICES_HOURS = (2, 8, 24)   # 2 hours is the shortest wait offered
+
+DEFAULT_NEXT_STEPS = (
+    "Go for a short walk",
+    "Drink a glass of water",
+    "Text or call a friend",
+    "Step outside for five minutes",
+    "Do ten push-ups or squats",
+    "Take five slow breaths",
+)
+
+WATCHER_KEYS = ("visual_threshold", "instant_threshold", "required_strikes", "scan_interval_sec",
+                "ocr_every_n_ticks", "smart_browser_tabs", "allow_force_kill", "all_monitors",
+                "show_toasts", "save_evidence")
 
 
 @dataclass
@@ -49,6 +70,14 @@ class Settings:
     save_evidence: bool = False
     extra_protected_exes: List[str] = field(default_factory=list)
 
+    # Commitment features
+    unlock_wait_hours: int = 2         # wait before pausing, quitting, removing or loosening
+    note_to_self: str = ""             # shown after each close
+    next_steps: List[str] = field(default_factory=lambda: list(DEFAULT_NEXT_STEPS))
+    show_after_close: bool = True      # the "after a close" card
+    schedules: List[dict] = field(default_factory=list)  # planned pauses, see commitment.py
+    first_run_done: bool = False
+
     def clamp(self) -> "Settings":
         """Keeps hand-edited or out-of-range values usable."""
         self.visual_threshold = min(0.99, max(0.50, float(self.visual_threshold)))
@@ -59,10 +88,23 @@ class Settings:
         self.extra_protected_exes = sorted(
             {str(e).strip().lower() for e in self.extra_protected_exes if str(e).strip()}
         )
+        try:
+            hours = int(self.unlock_wait_hours)
+        except (TypeError, ValueError):
+            hours = WAIT_CHOICES_HOURS[0]
+        # Never shorter than the minimum; otherwise the nearest offered choice at or above.
+        self.unlock_wait_hours = next((h for h in WAIT_CHOICES_HOURS if h >= hours),
+                                      WAIT_CHOICES_HOURS[-1])
+        self.note_to_self = str(self.note_to_self or "")[:500]
+        self.next_steps = [str(x).strip()[:80] for x in (self.next_steps or []) if str(x).strip()][:12]
+        from commitment import clean_schedules
+
+        self.schedules = clean_schedules(self.schedules)
         return self
 
     def watcher_kwargs(self) -> dict:
-        d = asdict(self)
+        """Only the settings the screen guard itself takes."""
+        d = {k: getattr(self, k) for k in WATCHER_KEYS}
         d["evidence_dir"] = os.path.join(data_dir(), "flagged_captures")
         return d
 

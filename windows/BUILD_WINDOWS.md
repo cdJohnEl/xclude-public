@@ -14,6 +14,24 @@ puts the Xclude X in the tray:
 Right-click the X for **Pause / Resume**, **Settings...**, **Start with Windows**, **Open log** and **Quit**.
 Double-click it to pause or resume.
 
+### Waits, pauses and passes
+
+* **First start:** a welcome window asks for the wait (2, 8 or 24 hours), a note to yourself and
+  the next steps Xclude should suggest.
+* **Wait before loosening:** pausing, quitting, removing Xclude and loosening a setting become
+  available only after the wait, then stay available for one hour. Tightening a setting and
+  resuming are instant. Pending requests can be cancelled at any time.
+* **Planned pauses:** Settings > Waits and pauses > Add. Weekly or one-off, up to 12 hours.
+  Adding one waits like any loosening change; removing one is instant.
+* **Closed by mistake?** After Xclude closes a program that isn't a browser, the card (and the
+  tray menu for 10 minutes) offers to let that program through for 30 minutes, twice a day.
+* **After a close:** a card shows your note and one next step.
+* **Your data:** Settings > Your data shows where the log and screenshots are, with one button
+  to delete them.
+* **Removing Xclude:** the uninstaller (also what Windows Settings > Apps runs) asks you to
+  start the wait while Xclude is running, then removal is ready from the tray menu. If Xclude
+  isn't running, or the uninstall is silent, it removes straight away, so nobody is ever trapped.
+
 The installer is large (roughly 300 to 500 MB) because it carries PyTorch and both models, so
 the app works offline from the first start.
 

@@ -8,6 +8,7 @@
 #endif
 #define MyAppName "Xclude"
 #define MyAppExe "Xclude.exe"
+#define MyMutex "Xclude.SingleInstance"
 
 [Setup]
 AppId={{6F1C2A7E-4B9D-4E0A-9C61-2D7B5E3A8F10}
@@ -35,8 +36,8 @@ UninstallDisplayIcon={app}\{#MyAppExe}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; Asks the user to close a running copy before installing over it or uninstalling.
-AppMutex=Xclude.SingleInstance
+; No AppMutex: the uninstaller handles a running Xclude itself (see InitializeUninstall),
+; and Setup stops a running copy before updating it (PrepareToInstall).
 CloseApplications=yes
 
 [Languages]
@@ -80,12 +81,14 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#MyAppExe} /F"; Flags: runhidd
 Type: filesandordirs; Name: "{localappdata}\{#MyAppName}"
 
 [Code]
-// Stop a running copy under the earlier name before its folder is removed.
+// Stop a running copy (and one under the earlier name) so its files can be replaced.
+// The app starts again at the end of Setup.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM Shieldly.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#MyAppExe} /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;
 
@@ -93,5 +96,35 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
+  begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#MyAppName}');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Xclude');
+  end;
+end;
+
+// Removing Xclude follows the same wait as pausing or quitting, so an urge can't
+// switch it off in a moment. It never traps anyone:
+//  * if Xclude isn't running, there is nothing to protect and removal goes ahead;
+//  * a silent uninstall (used by IT tools) is not blocked;
+//  * otherwise the user can start the wait here, and remove it once it's over.
+// The app writes UninstallReadyUntil (local time, yyyymmddhhnnss) when the wait is done.
+function InitializeUninstall(): Boolean;
+var
+  ReadyUntil: String;
+  WaitHours: Cardinal;
+begin
+  Result := True;
+  if UninstallSilent then exit;
+  if not CheckForMutexes('{#MyMutex}') then exit;
+  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Xclude', 'UninstallReadyUntil', ReadyUntil) then
+    if CompareStr(GetDateTimeString('yyyymmddhhnnss', #0, #0), ReadyUntil) <= 0 then exit;
+  if not RegQueryDWordValue(HKEY_CURRENT_USER, 'Software\Xclude', 'WaitHours', WaitHours) then
+    WaitHours := 2;
+  if MsgBox('You set Xclude to wait ' + IntToStr(WaitHours) + ' hours before it can be removed. ' +
+            'The wait gives an urge time to pass.' + #13#10#13#10 +
+            'Start the wait now? Xclude will tell you when removal is ready. Then right-click ' +
+            'the X in the tray and choose Remove Xclude > Remove Xclude now.',
+            mbConfirmation, MB_YESNO) = IDYES then
+    RegWriteDWordValue(HKEY_CURRENT_USER, 'Software\Xclude', 'UninstallRequested', 1);
+  Result := False;
 end;

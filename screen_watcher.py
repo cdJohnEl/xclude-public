@@ -289,6 +289,8 @@ class LocalScreenWatcher:
         self._stop_event = threading.Event()
         self._paused = threading.Event()
         self._respond_lock = threading.Lock()
+        self.temp_exempt_exes = {}   # exe -> unix time the pass ends (set by the tray app)
+        self.last_target_exe = ""
         self.last_alert_time = 0.0
         self.cooldown_sec = 2.0
         self.consecutive_hits = 0
@@ -336,7 +338,12 @@ class LocalScreenWatcher:
 
     def _is_protected_hwnd(self, hwnd) -> bool:
         pid, exe = pid_and_exe(hwnd)
-        if pid == os.getpid() or exe.lower() in self.protected_exes:
+        exe_l = exe.lower()
+        if pid == os.getpid() or exe_l in self.protected_exes:
+            return True
+        # Wrong-close passes (never browsers; see commitment.py).
+        until = self.temp_exempt_exes.get(exe_l)
+        if until and until > time.time() and exe_l not in BROWSER_EXES:
             return True
         title = window_title(hwnd).strip().lower()
         # Browsers append " - Google Chrome" etc., so compare the part before that.
@@ -371,6 +378,7 @@ class LocalScreenWatcher:
         if (not exe_lower or exe_lower == "explorer.exe") and fg and fg != target:
             target, (pid, exe) = fg, pid_and_exe(fg)
             exe_lower = exe.lower()
+        self.last_target_exe = exe_lower
 
         if self._is_protected_hwnd(target):
             return f"Skipped ({exe or 'protected window'})"
@@ -419,11 +427,15 @@ class LocalScreenWatcher:
         self.last_alert_time = now
         self.consecutive_hits = 0
 
+        self.last_target_exe = ""
         result = self._enforce(hit_point, score, from_text)
         log.warning("ALERT | %s | Action: %s", reason, result)
         if self.on_alert:
             try:
-                self.on_alert(reason, result)
+                self.on_alert({"reason": reason, "result": result, "exe": self.last_target_exe,
+                               "from_text": from_text,
+                               "browser": self.last_target_exe in BROWSER_EXES,
+                               "acted": not result.startswith("Skipped")})
             except Exception:
                 log.exception("on_alert callback failed")
 
