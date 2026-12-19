@@ -568,38 +568,62 @@ class LocalScreenWatcher:
             return None
 
     def _text_loop(self):
-        """Checks on-screen text every second or so, separately from the image checks."""
+        """Checks on-screen text every second or so, separately from the image checks.
+
+        A word must be found on `required_strikes` text checks in a row (at least 2)
+        before anything is closed, so one misread or a word that flashes past doesn't
+        close a tab."""
         worker = self._start_text_reader()
+        streak: dict = {}   # term -> text checks in a row it was seen
+        failures = 0
         try:
-            with self._mss.MSS() as sct:
-                while not self._stop_event.is_set():
-                    loop_start = time.time()
-                    interval = max(1.0, self.scan_interval_sec * self.ocr_every_n_ticks)
-                    try:
-                        if not self._paused.is_set() and not self._is_protected_hwnd(foreground_hwnd()):
-                            mons = self._monitors(sct)
-                            if worker is not None and worker.alive:
-                                all_hits = worker.scan([m for m, _ in mons])
+            while not self._stop_event.is_set():
+                try:
+                    with self._mss.MSS() as sct:
+                        while not self._stop_event.is_set():
+                            loop_start = time.time()
+                            interval = max(1.0, self.scan_interval_sec * self.ocr_every_n_ticks)
+                            if self._paused.is_set() or self._is_protected_hwnd(foreground_hwnd()):
+                                streak.clear()
                             else:
-                                all_hits = [self.engine.locate_banned_text(img)
-                                            for img, _, _ in self._capture(sct)]
-                            for (mon, label), hits in zip(mons, all_hits):
-                                if hits:
-                                    shown = ", ".join(sorted({redact(t) for t, _ in hits}))
-                                    # Act on the window under the word, not the screen centre.
-                                    located = [pt for _, pt in hits if pt is not None]
-                                    point = (
-                                        (mon["left"] + located[0][0], mon["top"] + located[0][1])
-                                        if located else None
-                                    )
-                                    self._respond(f"Text {shown} {label}".strip(), point, 0.0, True, None)
-                                    break
-                    except Exception:
-                        log.exception("Text check failed; trying again")
-                    self._stop_event.wait(max(0.1, interval - (time.time() - loop_start)))
+                                streak = self._text_check_once(sct, worker, streak)
+                            failures = 0
+                            self._stop_event.wait(max(0.1, interval - (time.time() - loop_start)))
+                except Exception:
+                    failures += 1
+                    if failures <= 3 or failures % 30 == 0:
+                        log.exception("Text check failed (%d in a row); trying again", failures)
+                    self._stop_event.wait(min(10.0, 1.0 * failures))
         finally:
             if worker is not None:
                 worker.close()
+
+    def _text_check_once(self, sct, worker, streak: dict) -> dict:
+        mons = self._monitors(sct)
+        if worker is not None and worker.alive:
+            all_hits = worker.scan([m for m, _ in mons])
+        else:
+            all_hits = [self.engine.locate_banned_text(img) for img, _, _ in self._capture(sct)]
+        needed = max(2, int(self.required_strikes))
+        seen = {}
+        for (mon, label), hits in zip(mons, all_hits):
+            for term, pt in hits:
+                if term not in seen:
+                    seen[term] = (mon, label, pt)
+        streak = {t: streak.get(t, 0) + 1 for t in seen}
+        ready = [t for t, n in streak.items() if n >= needed]
+        if ready:
+            term = ready[0]
+            mon, label, pt = seen[term]
+            # Act on the window under the word, not the screen centre.
+            point = (mon["left"] + pt[0], mon["top"] + pt[1]) if pt else None
+            shown = ", ".join(sorted(redact(t) for t in ready))
+            self._respond(f"Text {shown} ({streak[term]}x) {label}".strip(), point, 0.0, True, None)
+            streak = {}
+        elif seen:
+            log.info("Text %s seen once; closing only if it's still there on the next check",
+                     ", ".join(sorted(redact(t) for t in seen)))
+        return streak
 
     def start(self):
         log.info("Screen guard active.")
@@ -612,8 +636,25 @@ class LocalScreenWatcher:
 
         threading.Thread(target=self._text_loop, name="text-check", daemon=True).start()
 
-        with self._mss.MSS() as sct:
+        self._image_failures = 0
+        while not self._stop_event.is_set():
             try:
+                self._image_loop()
+                break  # stopped normally
+            except KeyboardInterrupt:
+                break
+            except Exception:
+                # e.g. mss "BitBlt failed" while the lock screen or a UAC prompt is up.
+                self._image_failures += 1
+                n = self._image_failures
+                if n <= 3 or n % 30 == 0:
+                    log.exception("Screen capture failed (%d in a row); trying again", n)
+                self._stop_event.wait(min(10.0, 1.0 * n))
+        log.info("Screen guard stopped.")
+
+    def _image_loop(self):
+        with self._mss.MSS() as sct:
+            if True:  # (keeps the loop body's indentation)
                 while not self._stop_event.is_set():
                     loop_start = time.time()
 
@@ -627,6 +668,7 @@ class LocalScreenWatcher:
                         continue
 
                     best_score, region, shots = self._scan_images_once(sct)
+                    self._image_failures = 0
                     evidence = shots[0][0]
 
                     if best_score >= self.visual_threshold:
@@ -652,9 +694,6 @@ class LocalScreenWatcher:
                         self.consecutive_hits = 0
 
                     self._stop_event.wait(max(0.05, self.scan_interval_sec - (time.time() - loop_start)))
-            except KeyboardInterrupt:
-                pass
-        log.info("Screen guard stopped.")
 
 
 if __name__ == "__main__":

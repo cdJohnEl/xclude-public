@@ -13,6 +13,8 @@ from moderator import VERDICT_BLOCK, VERDICT_PASS, VERDICT_REVIEW, classify, fin
     ("sex\nvideo", ["sex video"]),          # OCR line break between the words
     ("Escort service near you", ["escort service"]),
     ("XXXX", ["xxxx"]),
+    ("Pornography laws", ["pornography"]),
+    ("a pornstar", ["pornstar"]),
 ])
 def test_catches_variants(text, expected):
     assert find_banned_terms(text) == expected
@@ -26,6 +28,8 @@ def test_catches_variants(text, expected):
     "Sussex county",
     "AI 18+ Content Moderation Shield",
     "Content blocked: Closed active browser tab (chrome.exe)",
+    "Der Sporn des Hahns",           # whole words only
+    "unpornlike",
 ])
 def test_ignores_normal_text(text):
     assert find_banned_terms(text) == []

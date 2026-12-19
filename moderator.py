@@ -15,7 +15,8 @@ from PIL import Image
 # Words that are almost never innocent. Each pattern matches the whole word
 # that contains it (e.g. "pornhub", "nudes"), so variants are caught too.
 DEFAULT_BANNED_PATTERNS: List[str] = [
-    r"\b\w*porn\w*\b",          # porn, porno, pornhub, pornography
+    # Whole words only: a list, not "any word containing porn".
+    r"\b(?:free|teen|hd|hard|soft)?porn(?:o|os|s|hub|ography|ographic|star|stars)?\b",
     r"\bxxx+\b",
     r"\bnudes?\b",
     r"\bnudity\b",

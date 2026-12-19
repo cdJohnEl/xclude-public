@@ -83,3 +83,38 @@ def test_scanning_youtube_again_is_instant_and_skipping_it_waits():
     assert split_changes(on, dict(on, skip_youtube=False)) == ({"skip_youtube": False}, {})
     off = asdict(Settings(skip_youtube=False))
     assert split_changes(off, dict(off, skip_youtube=True)) == ({}, {"skip_youtube": True})
+
+
+class _FakeWorker:
+    alive = True
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+
+    def scan(self, monitors):
+        return [self.frames.pop(0)]
+
+
+def _text_guard():
+    from screen_watcher import LocalScreenWatcher
+
+    g = object.__new__(LocalScreenWatcher)   # no models, no Windows
+    g.required_strikes = 2
+    g.all_monitors = True
+    g.responses = []
+    g._respond = lambda reason, point, score, from_text, img: g.responses.append((reason, point))
+
+    class Sct:
+        monitors = [None, {"left": 100, "top": 0, "width": 1920, "height": 1080}]
+    return g, Sct()
+
+
+def test_text_needs_two_checks_in_a_row():
+    g, sct = _text_guard()
+    w = _FakeWorker([[("porn", (10, 20))], [], [("porn", (10, 20))], [("porn", (12, 22))]])
+    streak = {}
+    for _ in range(4):
+        streak = g._text_check_once(sct, w, streak)
+    assert len(g.responses) == 1                    # only after the 3rd + 4th checks
+    reason, point = g.responses[0]
+    assert "porn" not in reason and point == (112, 22)
