@@ -310,7 +310,9 @@ def _measure_speed(log) -> None:
     import statistics
     import time
 
-    from screen_watcher import LocalScreenWatcher
+    from PIL import Image
+
+    from screen_watcher import LocalScreenWatcher, build_grid
 
     w = LocalScreenWatcher(show_toasts=False)
     busy = threading.Event()
@@ -331,13 +333,22 @@ def _measure_speed(log) -> None:
     busy.set()
     t.join(timeout=30)
 
+    rechecks = []
+    with w._mss.MSS() as sct:
+        regions = build_grid(Image.new("RGB", (mon["width"], mon["height"])), mon)
+        for _ in range(5):
+            t0 = time.perf_counter()
+            w._recheck(sct, regions[4])
+            rechecks.append(time.perf_counter() - t0)
+    log.info("SPEED quick re-check of one region: slowest %.2f s", max(rechecks))
+
     for name, times in (("image pass alone", alone), ("image pass while text reader runs", with_ocr)):
         log.info("SPEED %s: median %.2f s, slowest %.2f s", name,
                  statistics.median(times), max(times))
     scan = max(max(with_ocr), w.scan_interval_sec)
     # Worst case: the image appears just after a pass started, so one pass is wasted.
     instant = scan + max(with_ocr) + 0.3          # +0.3 s for closing the tab/window
-    two_strikes = scan + w.required_strikes * scan + 0.3
+    two_strikes = instant + (w.required_strikes - 1) * (max(rechecks) + 0.05)
     log.info("SPEED worst-case time to close: very sure match %.1f s, likely match (%d passes) %.1f s",
              instant, w.required_strikes, two_strikes)
 

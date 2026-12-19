@@ -111,6 +111,8 @@ class Region:
     name: str
     image: Image.Image
     hit_point: Optional[Tuple[int, int]]  # None = act on the foreground window
+    box: Optional[Tuple[int, int, int, int]] = None  # crop box in the monitor's own pixels
+    monitor: Optional[dict] = None
 
 
 def redact(word: str) -> str:
@@ -131,8 +133,9 @@ def build_grid(
     prefix = f"{monitor_label} " if monitor_label else ""
 
     regions = [
-        Region(f"{prefix}Full Screen", full_img, None),
-        Region(f"{prefix}Center Focus", full_img.crop((w // 4, 0, (3 * w) // 4, h)), None),
+        Region(f"{prefix}Full Screen", full_img, None, (0, 0, w, h), monitor),
+        Region(f"{prefix}Center Focus", full_img.crop((w // 4, 0, (3 * w) // 4, h)), None,
+               (w // 4, 0, (3 * w) // 4, h), monitor),
     ]
     step_w, step_h = w // 3, h // 3
     for row in range(3):
@@ -143,6 +146,8 @@ def build_grid(
                 f"{prefix}Zone[{row},{col}]",
                 full_img.crop((x1, y1, x2, y2)),
                 (left + (x1 + x2) // 2, top + (y1 + y2) // 2),
+                (x1, y1, x2, y2),
+                monitor,
             ))
     return regions
 
@@ -448,6 +453,13 @@ class LocalScreenWatcher:
         best = max(range(len(scores)), key=lambda i: float(scores[i]))
         return float(scores[best]), regions[best], shots
 
+    def _recheck(self, sct, region: Region) -> float:
+        """Scores a fresh capture of just one region: about 0.1 s instead of a full pass.
+        Used to confirm a likely match at once instead of waiting for the next pass."""
+        raw = sct.grab(region.monitor)
+        img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        return self.engine.score_images([img.crop(region.box)])[0]
+
     def measure_scan_seconds(self, runs: int = 8) -> List[float]:
         """Times full image passes (used by the self-test). Returns each pass in seconds."""
         times = []
@@ -516,10 +528,18 @@ class LocalScreenWatcher:
                         self._respond(f"Visual {best_score:.1%} ({region.name})",
                                       region.hit_point, best_score, False, evidence)
                     elif best_score >= self.visual_threshold:
-                        self.consecutive_hits += 1
-                        if self.consecutive_hits >= self.required_strikes:
-                            self._respond(f"Visual {best_score:.1%} ({region.name}, {self.consecutive_hits}x)",
-                                          region.hit_point, best_score, False, evidence)
+                        # Likely match: confirm right away on fresh captures of that region,
+                        # so a block takes one pass plus ~0.1 s per extra check.
+                        hits, score = 1, best_score
+                        while hits < self.required_strikes and region.box and region.monitor:
+                            self._stop_event.wait(0.05)
+                            score = self._recheck(sct, region)
+                            if score < self.visual_threshold:
+                                break
+                            hits += 1
+                        if hits >= self.required_strikes:
+                            self._respond(f"Visual {best_score:.1%} ({region.name}, {hits}x)",
+                                          region.hit_point, max(best_score, score), False, evidence)
                     else:
                         self.consecutive_hits = 0
 

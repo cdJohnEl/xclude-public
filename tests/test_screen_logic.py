@@ -34,3 +34,13 @@ def test_grid_covers_monitor_with_offsets():
     assert regions[0].hit_point is None            # full screen -> focused window
     assert regions[2].hit_point == (-1920 + 320, 180)  # top-left zone centre on a left-hand monitor
     assert all(r.name.startswith("Mon2 ") for r in regions)
+
+
+def test_regions_carry_their_crop_box_for_quick_rechecks():
+    img = Image.new("RGB", (1920, 1080))
+    mon = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+    regions = build_grid(img, mon)
+    assert regions[0].box == (0, 0, 1920, 1080)
+    assert regions[2].box == (0, 0, 640, 360)
+    assert all(r.monitor is mon for r in regions)
+    assert all(img.crop(r.box).size == r.image.size for r in regions)
