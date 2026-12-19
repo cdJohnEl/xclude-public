@@ -291,11 +291,51 @@ def self_test() -> int:
             raise RuntimeError(f"plain image scored {score:.2f}")
         if not hits:
             raise RuntimeError("OCR did not find the test phrase")
+        if sys.platform == "win32":
+            _measure_speed(log)
         log.info("SELF-TEST PASSED")
         return 0
     except Exception:
         log.exception("SELF-TEST FAILED")
         return 1
+
+
+def _measure_speed(log) -> None:
+    """Times the image check on this PC, with the text reader busy at the same time
+    (the worst case), and logs how long a block takes at the default settings."""
+    import statistics
+    import time
+
+    from screen_watcher import LocalScreenWatcher
+
+    w = LocalScreenWatcher(show_toasts=False)
+    busy = threading.Event()
+
+    def keep_ocr_busy():
+        from PIL import ImageGrab
+        while not busy.is_set():
+            w.engine.locate_banned_text(ImageGrab.grab())
+
+    with w._mss.MSS() as sct:
+        mon = sct.monitors[1]
+    log.info("SPEED screen %sx%s, %d CPU threads", mon["width"], mon["height"], os.cpu_count() or 0)
+    alone = w.measure_scan_seconds(6)
+    t = threading.Thread(target=keep_ocr_busy, daemon=True)
+    t.start()
+    time.sleep(1.0)
+    with_ocr = w.measure_scan_seconds(6)
+    busy.set()
+    t.join(timeout=30)
+
+    for name, times in (("image pass alone", alone), ("image pass while text reader runs", with_ocr)):
+        log.info("SPEED %s: median %.2f s, slowest %.2f s", name,
+                 statistics.median(times), max(times))
+    scan = max(max(with_ocr), w.scan_interval_sec)
+    # Worst case: the image appears just after a pass started, so one pass is wasted.
+    instant = scan + max(with_ocr) + 0.3          # +0.3 s for closing the tab/window
+    two_strikes = scan + w.required_strikes * scan + 0.3
+    log.info("SPEED worst-case time to close: very sure match %.1f s, likely match (%d passes) %.1f s",
+             instant, w.required_strikes, two_strikes)
 
 
 def main(argv=None):

@@ -283,6 +283,7 @@ class LocalScreenWatcher:
 
         self._stop_event = threading.Event()
         self._paused = threading.Event()
+        self._respond_lock = threading.Lock()
         self.last_alert_time = 0.0
         self.cooldown_sec = 2.0
         self.consecutive_hits = 0
@@ -402,6 +403,10 @@ class LocalScreenWatcher:
         return f"Minimised window ({exe})"
 
     def _respond(self, reason: str, hit_point, score: float, from_text: bool, img: Image.Image):
+        with self._respond_lock:  # the image and text threads can both get here
+            self._respond_locked(reason, hit_point, score, from_text, img)
+
+    def _respond_locked(self, reason: str, hit_point, score: float, from_text: bool, img: Image.Image):
         now = time.time()
         if now - self.last_alert_time < self.cooldown_sec:
             return
@@ -433,6 +438,52 @@ class LocalScreenWatcher:
 
     # ---- main loop ----
 
+    def _scan_images_once(self, sct) -> Tuple[float, Optional[Region], List]:
+        """One image pass over every monitor: capture, cut into regions, score them."""
+        shots = self._capture(sct)
+        regions: List[Region] = []
+        for img, mon, label in shots:
+            regions.extend(build_grid(img, mon, label))
+        scores = self._n2.predict_images([r.image for r in regions], batch_size=len(regions))
+        best = max(range(len(scores)), key=lambda i: float(scores[i]))
+        return float(scores[best]), regions[best], shots
+
+    def measure_scan_seconds(self, runs: int = 8) -> List[float]:
+        """Times full image passes (used by the self-test). Returns each pass in seconds."""
+        times = []
+        with self._mss.MSS() as sct:
+            self._scan_images_once(sct)  # warm-up
+            for _ in range(runs):
+                t = time.perf_counter()
+                self._scan_images_once(sct)
+                times.append(time.perf_counter() - t)
+        return times
+
+    def _text_loop(self):
+        """Reads on-screen text in its own thread. OCR takes a second or more, and
+        running it here means the image checks never have to wait for it."""
+        with self._mss.MSS() as sct:
+            while not self._stop_event.is_set():
+                loop_start = time.time()
+                interval = max(1.0, self.scan_interval_sec * self.ocr_every_n_ticks)
+                try:
+                    if not self._paused.is_set() and not self._is_protected_hwnd(foreground_hwnd()):
+                        for img, mon, label in self._capture(sct):
+                            hits = self.engine.locate_banned_text(img)
+                            if hits:
+                                shown = ", ".join(sorted({redact(t) for t, _ in hits}))
+                                # Act on the window under the word, not the screen centre.
+                                located = [pt for _, pt in hits if pt is not None]
+                                point = (
+                                    (mon["left"] + located[0][0], mon["top"] + located[0][1])
+                                    if located else None
+                                )
+                                self._respond(f"Text {shown} {label}".strip(), point, 0.0, True, img)
+                                break
+                except Exception:
+                    log.exception("Text check failed; trying again")
+                self._stop_event.wait(max(0.1, interval - (time.time() - loop_start)))
+
     def start(self):
         log.info("Screen guard active.")
         log.info(
@@ -442,7 +493,8 @@ class LocalScreenWatcher:
         )
         log.info("Not scanned while focused: %s", ", ".join(sorted(self.protected_exes)))
 
-        tick = 0
+        threading.Thread(target=self._text_loop, name="text-check", daemon=True).start()
+
         with self._mss.MSS() as sct:
             try:
                 while not self._stop_event.is_set():
@@ -457,46 +509,20 @@ class LocalScreenWatcher:
                         self._stop_event.wait(self.scan_interval_sec)
                         continue
 
-                    shots = self._capture(sct)
-                    regions: List[Region] = []
-                    for img, mon, label in shots:
-                        regions.extend(build_grid(img, mon, label))
-
-                    scores = self._n2.predict_images([r.image for r in regions], batch_size=len(regions))
-                    best = max(range(len(scores)), key=lambda i: float(scores[i]))
-                    best_score = float(scores[best])
-                    region = regions[best]
+                    best_score, region, shots = self._scan_images_once(sct)
                     evidence = shots[0][0]
 
-                    triggered = False
                     if best_score >= self.instant_threshold:
                         self._respond(f"Visual {best_score:.1%} ({region.name})",
                                       region.hit_point, best_score, False, evidence)
-                        triggered = True
                     elif best_score >= self.visual_threshold:
                         self.consecutive_hits += 1
                         if self.consecutive_hits >= self.required_strikes:
                             self._respond(f"Visual {best_score:.1%} ({region.name}, {self.consecutive_hits}x)",
                                           region.hit_point, best_score, False, evidence)
-                            triggered = True
                     else:
                         self.consecutive_hits = 0
 
-                    if not triggered and tick % self.ocr_every_n_ticks == 0:
-                        for img, mon, label in shots:
-                            hits = self.engine.locate_banned_text(img)
-                            if hits:
-                                shown = ", ".join(sorted({redact(t) for t, _ in hits}))
-                                # Act on the window under the word, not the screen centre.
-                                located = [pt for _, pt in hits if pt is not None]
-                                point = (
-                                    (mon["left"] + located[0][0], mon["top"] + located[0][1])
-                                    if located else None
-                                )
-                                self._respond(f"Text {shown} {label}".strip(), point, 0.0, True, img)
-                                break
-
-                    tick += 1
                     self._stop_event.wait(max(0.05, self.scan_interval_sec - (time.time() - loop_start)))
             except KeyboardInterrupt:
                 pass
