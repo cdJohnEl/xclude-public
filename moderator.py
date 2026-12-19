@@ -43,14 +43,72 @@ VERDICT_REVIEW = ("FLAGGED FOR REVIEW", "Manual Review")
 VERDICT_PASS = ("SAFE (Approved)", "Pass")
 
 
+# Everyday words that merely contain "porn" ("food porn" is a cooking photo, not porn).
+BENIGN_PORN_PREFIXES = (
+    "food", "earth", "ruin", "cabin", "space", "map", "city", "sky", "car", "tech", "gear",
+    "book", "design", "architecture", "sound", "doom", "history", "village", "nature",
+    "plant", "garden", "sun", "cloud", "water", "machine", "military", "weather", "art",
+    "cat", "dog", "coffee", "travel", "interior",
+)
+_BENIGN_PORN = re.compile(r"^(?:%s)\s*porn(?:s)?$" % "|".join(BENIGN_PORN_PREFIXES))
+_BENIGN_PHRASE = re.compile(r"\b(?:%s)\s+porn\b" % "|".join(BENIGN_PORN_PREFIXES))
+
+
 def find_banned_terms(text: str, patterns: Iterable[str] = DEFAULT_BANNED_PATTERNS) -> List[str]:
     """Returns the distinct banned terms found in text (case-insensitive), sorted."""
     lowered = " ".join(text.lower().split())  # collapse OCR line breaks / double spaces
+    lowered = _BENIGN_PHRASE.sub(" ", lowered)  # "food porn" etc.
     found = set()
     for pattern in patterns:
         for match in re.finditer(pattern, lowered):
-            found.add(match.group(0))
+            term = match.group(0)
+            if not _BENIGN_PORN.match(term):
+                found.add(term)
     return sorted(found)
+
+
+MIN_OCR_CONFIDENCE = 0.4  # EasyOCR guesses below this are too often misreads
+
+
+def group_text_lines(results) -> List[Tuple[str, Tuple[float, float]]]:
+    """Joins OCR boxes that sit next to each other on the same line, so a phrase
+    split into two boxes ("sex" | "video") is still read as one.
+
+    Boxes from different places on screen are never joined: on a busy page like
+    YouTube, a "LIVE" badge next to an unrelated title would otherwise read as a phrase.
+    `results` is EasyOCR's [(box, text, confidence)]. Returns [(text, (x, y) centre)].
+    """
+    items = []
+    for box, text, conf in results:
+        if conf < MIN_OCR_CONFIDENCE or not str(text).strip():
+            continue
+        xs = [p[0] for p in box]
+        ys = [p[1] for p in box]
+        items.append({"text": str(text), "x1": min(xs), "x2": max(xs),
+                      "y1": min(ys), "y2": max(ys)})
+    items.sort(key=lambda b: (b["y1"], b["x1"]))
+    lines: List[List[dict]] = []
+    for b in items:
+        h = b["y2"] - b["y1"]
+        cy = (b["y1"] + b["y2"]) / 2
+        for line in lines:
+            last = line[-1]
+            lh = last["y2"] - last["y1"]
+            lcy = (last["y1"] + last["y2"]) / 2
+            same_row = abs(cy - lcy) < 0.5 * max(h, lh)
+            similar_size = 0.6 < (h / lh if lh else 0) < 1.7
+            gap = b["x1"] - last["x2"]
+            if same_row and similar_size and -0.3 * h < gap < 1.5 * max(h, lh):
+                line.append(b)
+                break
+        else:
+            lines.append([b])
+    out = []
+    for line in lines:
+        x1 = min(b["x1"] for b in line); x2 = max(b["x2"] for b in line)
+        y1 = min(b["y1"] for b in line); y2 = max(b["y2"] for b in line)
+        out.append((" ".join(b["text"] for b in line), ((x1 + x2) / 2, (y1 + y2) / 2)))
+    return out
 
 
 def classify(
@@ -149,17 +207,11 @@ class ContentModerationEngine:
 
         hits: List[Tuple[str, Optional[Tuple[int, int]]]] = []
         seen = set()
-        for box, text, _conf in results:
-            for term in find_banned_terms(str(text), self.banned_patterns):
-                xs = [p[0] for p in box]
-                ys = [p[1] for p in box]
-                centre = (int(sum(xs) / 4 * scale), int(sum(ys) / 4 * scale))
-                hits.append((term, centre))
-                seen.add(term)
-        joined = " ".join(str(r[1]) for r in results)
-        for term in find_banned_terms(joined, self.banned_patterns):
-            if term not in seen:
-                hits.append((term, None))
+        for text, (cx, cy) in group_text_lines(results):
+            for term in find_banned_terms(text, self.banned_patterns):
+                if term not in seen:
+                    hits.append((term, (int(cx * scale), int(cy * scale))))
+                    seen.add(term)
         return hits
 
     # ---------- images ----------

@@ -44,3 +44,19 @@ def test_regions_carry_their_crop_box_for_quick_rechecks():
     assert regions[2].box == (0, 0, 640, 360)
     assert all(r.monitor is mon for r in regions)
     assert all(img.crop(r.box).size == r.image.size for r in regions)
+
+
+def test_view_boxes_stay_on_screen():
+    from screen_watcher import view_boxes
+
+    big, small = view_boxes((0, 0, 640, 360), 1920, 1080)
+    assert big == (0, 0, 800, 450)          # clipped at the top-left corner
+    assert small[0] > 0 and small[2] < 640
+
+
+def test_second_look_rules():
+    from screen_watcher import confirm_views
+
+    assert confirm_views(0.90, [0.95, 0.80, 0.91], 0.85)      # real content holds up
+    assert not confirm_views(0.90, [0.30, 0.20, 0.88], 0.85)  # only the original crop fires
+    assert not confirm_views(0.60, [0.95, 0.95, 0.95], 0.85)  # gone in the fresh capture

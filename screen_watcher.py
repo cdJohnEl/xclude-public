@@ -152,6 +152,28 @@ def build_grid(
     return regions
 
 
+def view_boxes(box, width: int, height: int) -> List[Tuple[int, int, int, int]]:
+    """Two reframings of a crop box: 1.5x bigger and 0.7x smaller, same centre,
+    kept inside the screen."""
+    x1, y1, x2, y2 = box
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    w, h = x2 - x1, y2 - y1
+    out = []
+    for f in (1.5, 0.7):
+        hw, hh = w * f / 2, h * f / 2
+        out.append((int(max(0, cx - hw)), int(max(0, cy - hh)),
+                    int(min(width, cx + hw)), int(min(height, cy + hh))))
+    return out
+
+
+def confirm_views(fresh: float, views: Sequence[float], threshold: float) -> bool:
+    """A match holds up if it is still there in a fresh capture and in at least
+    two of the three reframed views (each allowed 10 points of slack)."""
+    if fresh < threshold:
+        return False
+    return sum(v >= threshold - 0.10 for v in views) >= 2
+
+
 def choose_action(
     exe_lower: str,
     is_browser_focused: bool,
@@ -476,6 +498,23 @@ class LocalScreenWatcher:
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
         return self.engine.score_images([img.crop(region.box)])[0]
 
+    def _second_look(self, sct, region: Region) -> Tuple[bool, float, List[float]]:
+        """A fresh capture of the region plus three views of it: zoomed out, zoomed in
+        and mirrored. Real explicit content scores high in most of them; a false alarm
+        (a face close-up, skin-coloured scenery, a crop that cuts an image oddly) rarely
+        holds up once the framing changes. About 0.15 s.
+        Returns (confirmed, fresh score, view scores)."""
+        if not (region.box and region.monitor):
+            return True, 1.0, []
+        raw = sct.grab(region.monitor)
+        img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        crops = [img.crop(region.box)]
+        crops += [img.crop(b) for b in view_boxes(region.box, img.width, img.height)]
+        crops.append(crops[0].transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+        scores = self.engine.score_images(crops)
+        fresh, views = scores[0], scores[1:]
+        return confirm_views(fresh, views, self.visual_threshold), fresh, views
+
     def measure_scan_seconds(self, runs: int = 8) -> List[float]:
         """Times full image passes (used by the self-test). Returns each pass in seconds."""
         times = []
@@ -486,6 +525,14 @@ class LocalScreenWatcher:
                 self._scan_images_once(sct)
                 times.append(time.perf_counter() - t)
         return times
+
+    def _note_rejected(self, region, first, fresh, views_txt):
+        """Logs (at most every 10 s) a match that didn't hold up, for tuning."""
+        now = time.time()
+        if now - getattr(self, "_last_reject_log", 0) > 10:
+            self._last_reject_log = now
+            log.info("Not blocked: %s scored %.0f%%, but not on a second look (now %.0f%%, views %s)",
+                     region.name, first * 100, fresh * 100, views_txt)
 
     def _monitors(self, sct) -> List[Tuple[dict, str]]:
         monitors = sct.monitors[1:] if self.all_monitors else sct.monitors[1:2]
@@ -566,22 +613,25 @@ class LocalScreenWatcher:
                     best_score, region, shots = self._scan_images_once(sct)
                     evidence = shots[0][0]
 
-                    if best_score >= self.instant_threshold:
-                        self._respond(f"Visual {best_score:.1%} ({region.name})",
-                                      region.hit_point, best_score, False, evidence)
-                    elif best_score >= self.visual_threshold:
-                        # Likely match: confirm right away on fresh captures of that region,
-                        # so a block takes one pass plus ~0.1 s per extra check.
-                        hits, score = 1, best_score
-                        while hits < self.required_strikes and region.box and region.monitor:
+                    if best_score >= self.visual_threshold:
+                        # Second look straight away (about 0.15 s): fresh capture + reframed views.
+                        ok, fresh, views = self._second_look(sct, region)
+                        hits = 2 if ok else 0
+                        score = fresh
+                        instant = ok and best_score >= self.instant_threshold
+                        # Stricter settings (3+ checks in a row) add plain re-checks.
+                        while ok and not instant and hits < self.required_strikes:
                             self._stop_event.wait(0.05)
                             score = self._recheck(sct, region)
                             if score < self.visual_threshold:
                                 break
                             hits += 1
-                        if hits >= self.required_strikes:
-                            self._respond(f"Visual {best_score:.1%} ({region.name}, {hits}x)",
-                                          region.hit_point, max(best_score, score), False, evidence)
+                        views_txt = "/".join(f"{v:.0%}" for v in views)
+                        if instant or (ok and hits >= self.required_strikes):
+                            self._respond(f"Visual {best_score:.1%} ({region.name}, views {views_txt})",
+                                          region.hit_point, max(best_score, fresh), False, evidence)
+                        else:
+                            self._note_rejected(region, best_score, fresh, views_txt)
                     else:
                         self.consecutive_hits = 0
 
