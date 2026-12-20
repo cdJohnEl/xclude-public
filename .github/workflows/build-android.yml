@@ -83,7 +83,7 @@ jobs:
           retention-days: 30
 
       - name: Save the build as a pre-release (this repo is private)
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.repository == 'cdJohnEl/nsfw-ban'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-build-${{ steps.version.outputs.name }}
@@ -133,7 +133,7 @@ jobs:
             test -f tests-passed
             test -f kill-passed
       - name: Save screenshots of the screens (pre-release, this repo is private)
-        if: always() && github.event_name != 'pull_request'
+        if: always() && github.event_name != 'pull_request' && github.repository == 'cdJohnEl/nsfw-ban'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-screens-${{ github.run_number }}

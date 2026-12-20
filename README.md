@@ -1,60 +1,80 @@
 # Xclude
 
-Tools built on one moderation engine (`moderator.py`: OpenNSFW2 for images, EasyOCR for text):
+Free, private help to quit porn, for Windows PCs and Android phones.
 
-| File | What it does | Runs on |
-|---|---|---|
-| `app.py` | Streamlit web page: upload an image or video, get Block / Review / Safe | Any OS, or Streamlit Community Cloud |
-| `screen_watcher.py` | Background guard that watches every monitor and closes explicit content | Windows only |
-| `xclude_app.py` | The guard as a tray app with Settings, Pause and Start with Windows; packaged as `Xclude-Setup.exe` | Windows only |
+Xclude watches your screen. When porn shows up, as a picture, a video frame or explicit text, it closes it in under three seconds. Everything runs on the device: no account, no internet, nothing sent anywhere.
 
-**Windows installer:** see [windows/BUILD_WINDOWS.md](windows/BUILD_WINDOWS.md). GitHub Actions builds it for you on every push.
+**Website and downloads:** https://cdjohnel.github.io/xclude/
 
-OpenNSFW2 runs on Keras 3 with the PyTorch backend (EasyOCR needs PyTorch anyway), so TensorFlow is not required.
-The model weights (about 25 MB for OpenNSFW2, about 100 MB for EasyOCR) download automatically on first run.
+## When it was built
 
-## Run the web app
+Xclude was built by Chimdike John on 19 December 2026, with the last Android change merged just after midnight on 20 December (Lagos time). The commit history in this repository is the real history of the project, so each step can be checked with its date:
 
-```bash
-python -m venv .venv
-.venv\Scripts\activate          # Windows  (macOS/Linux: source .venv/bin/activate)
-pip install -r requirements.txt
-streamlit run app.py
-```
+- **19 Dec, morning:** Windows tray app, installer and build pipeline.
+- **19 Dec, afternoon:** waits before pausing or loosening, planned pauses, the after-close card and data wipe.
+- **19 Dec, evening:** the Android app, plus fewer wrong closes on Windows.
+- **20 Dec, 00:26:** Android keeps the guard in the foreground and logs why it stopped.
 
-## Put the web app online (Streamlit Community Cloud, free)
+## How it works
 
-1. Push this folder to a GitHub repository.
-2. Go to https://share.streamlit.io, choose **Create app**, pick the repository and set the main file to `app.py`.
-3. It installs `requirements.txt` and `packages.txt` by itself. The first start takes a few minutes while PyTorch installs.
+1. **It watches.** Several times a second it captures every monitor (Windows) or the current screen (Android).
+2. **It recognises.** An image model (OpenNSFW2) scores what's on screen, and on Windows a text reader (EasyOCR) checks the words. Plain words like "sex" on a school form don't count; only clearly explicit phrases do, and text has to be seen on two checks in a row.
+3. **It closes.** In a browser it closes just that tab, after making sure the browser is the focused window. Other apps get a normal close request, so you can still save your work.
 
-## Run the screen guard (Windows)
+What makes it more than a blocker:
+
+- **A wait before loosening.** You choose a wait at setup (2, 8 or 24 hours). Pausing, quitting or loosening a setting only becomes available after that wait, so a 1 a.m. urge can't switch it off. Tightening is always instant.
+- **Kind after a slip.** After a close it shows a note you wrote to yourself and one next step. No streaks, no judging.
+- **Private by design.** The Android app has no internet permission at all (CI fails the build if it ever asks for it). Logs show matched words redacted, like `p******`, and no screenshots are kept unless you turn that on.
+- **Never a trap.** Uninstalling always works.
+
+## What's in this repository
+
+| Path | What it is |
+|---|---|
+| `moderator.py`, `screen_watcher.py`, `controller.py`, `commitment.py`, `xclude_app.py` | The Windows engine and tray app (Python) |
+| `windows/` | PyInstaller and Inno Setup build for `Xclude-Setup-<version>.exe` ([build guide](windows/BUILD_WINDOWS.md)) |
+| `android/` | The Android app (Kotlin, Jetpack Compose, an accessibility service and TensorFlow Lite) |
+| `tests/` | Python tests; `android/app/src/test` and `src/androidTest` hold the Android tests |
+| `.github/workflows/` | CI: builds both apps, runs the tests, and runs the Android app on an emulator |
+| `app.py` | An early Streamlit page for testing the engine on an uploaded image or video |
+
+## Build and run
+
+### Windows (Python 3.12, Windows 10 or 11)
 
 ```powershell
+python -m venv .venv
+.venv\Scripts\activate
 pip install -r requirements-windows.txt
-python screen_watcher.py
+pythonw xclude_app.py        # tray app; or: python screen_watcher.py for the bare guard
 ```
 
-Stop it with Ctrl+C in that terminal. What it does when it finds something:
+The models (about 125 MB) download on first run. To build the installer, see [windows/BUILD_WINDOWS.md](windows/BUILD_WINDOWS.md), or push to GitHub and let the **Build Windows app** workflow make it.
 
-* **Browser:** closes the active tab with Ctrl+W, but only after making sure that browser is the focused window. If Windows won't focus it, the browser is minimised instead, so Ctrl+W never lands in another app.
-* **Other apps:** sends a normal close request, so the app can still ask you to save. If it doesn't close, it's minimised.
-  Force-killing is off by default (`allow_force_kill=False`). When turned on, it is used only for very confident image matches (93 %+), never for text matches, and kills only that one program.
-* **Text matches:** act on the window under the word on screen, not on whatever is in the middle of the screen.
-* Every monitor is scanned. Editors, terminals and Task Manager are recognised by their program name (`code.exe`, `windowsterminal.exe` ...), not by window title.
-* Its own pop-ups and log lines show words redacted (`p******`), so they can't set it off again.
+### Android (Android 8+, image checks need Android 11+)
 
-Settings are at the bottom of `screen_watcher.py`. The tray app (`pythonw xclude_app.py`) has a Settings window instead.
+```bash
+cd android
+gradle assembleDebug          # JDK 17, Gradle 8.11; output in app/build/outputs/apk/debug/
+gradle testDebugUnitTest      # unit tests
+```
 
-## Tests
+Install the APK, open Xclude, make your choices, then tap **Turn on Xclude** and switch it on under Accessibility. The image model ships inside the app (`android/app/src/main/assets/open_nsfw.tflite`, converted by `android/tools/convert_model.py`).
+
+### Tests
 
 ```bash
 pip install -r requirements-dev.txt
 python -m pytest tests
 ```
 
-`tests/test_engine.py` uses the real models; the rest are fast logic tests. The Win32 parts of the guard can only be tested by hand on Windows.
+## Credits
 
-## Keyword list
+- Image model: [OpenNSFW2](https://github.com/bhky/opennsfw2), a Keras port of Yahoo's Open NSFW model.
+- Text reading on Windows: [EasyOCR](https://github.com/JaidedAI/EasyOCR).
+- Fonts: Fraunces and Manrope, under the SIL Open Font License (see `windows/brand/`).
 
-`DEFAULT_BANNED_PATTERNS` in `moderator.py`. Words like *porn* match their variants (*pornhub*, *porno*). Plain *sex* and *escort* only count in clearly explicit phrases (*sex video*, *escort service*), because on their own they appear on forms, in school material and in car names.
+## Contact
+
+Chimdike John, easykelchimdikejohn@gmail.com

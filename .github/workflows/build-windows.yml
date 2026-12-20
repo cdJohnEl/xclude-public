@@ -77,7 +77,7 @@ jobs:
       # Keeps every main-branch build downloadable as a pre-release here (this repo is
       # private). The public download lives on cdJohnEl/xclude's Releases.
       - name: Save the build as a pre-release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && github.repository == 'cdJohnEl/nsfw-ban'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ steps.version.outputs.value }}
